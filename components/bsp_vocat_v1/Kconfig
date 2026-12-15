@@ -1,0 +1,10 @@
+menu "BSP: ESP-VoCat V1.0 Hardware"
+
+    config EVEREST_LCD_DEFAULT_BRIGHTNESS
+        int "Default LCD backlight brightness (%)"
+        range 10 100
+        default 85
+        help
+            ESP-VoCat V1.0 ST77916 背光（GPIO44 LEDC PWM）开机渐亮完成后的默认亮度百分比。
+
+endmenu

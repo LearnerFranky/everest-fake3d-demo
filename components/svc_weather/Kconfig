@@ -1,0 +1,23 @@
+menu "Everest Service: Weather & Wi-Fi"
+
+    config EVEREST_WIFI_SSID
+        string "Wi-Fi SSID"
+        default ""
+        help
+            用于从 Open-Meteo 拉取珠峰山顶（8848m）实时气象的 Wi-Fi 名称。
+            留空时自动进入零阻塞离线 DEMO 演示模式，不启动 Wi-Fi 射频。
+
+    config EVEREST_WIFI_PASSWORD
+        string "Wi-Fi Password"
+        default ""
+        help
+            Wi-Fi 密码（支持 WPA/WPA2/WPA3）。连接开放网络或离线模式时留空即可。
+
+    config EVEREST_WEATHER_REFRESH_MIN
+        int "Periodic weather refresh interval (minutes)"
+        range 1 60
+        default 10
+        help
+            联网状态下定时刷新 Open-Meteo 珠峰山顶气象的周期（分钟），默认 10 分钟。
+
+endmenu

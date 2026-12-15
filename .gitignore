@@ -1,0 +1,27 @@
+# ==============================================================================
+# ESP-IDF 本地构建产物与敏感配置文件忽略规则
+# 严禁将包含本地 Wi-Fi 凭据的 sdkconfig 或原厂备份固件提交至代码仓库
+# ==============================================================================
+
+# 构建输出目录
+build/
+
+# 本地生成的 Kconfig 配置（可能包含明文 Wi-Fi SSID/密码等敏感信息）
+sdkconfig
+sdkconfig.old
+sdkconfig.local
+sdkconfig.ci*
+
+# IDF Component Manager 自动下载的托管组件（依赖版本由 dependencies.lock 锁定）
+managed_components/
+
+# 串口备份固件与临时镜像（保留 assets/everest_assets.bin 资产交付物）
+backup_*.bin
+*.bin.bak
+
+# Python 缓存与常见编辑器/系统临时文件
+__pycache__/
+*.py[cod]
+.vscode/
+.DS_Store
+Thumbs.db
