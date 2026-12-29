@@ -113,6 +113,7 @@ jobs:
             idf-comp-qemu-
 
       - name: Ensure qemu-system-xtensa is available
+        shell: bash
         run: |
           source "$IDF_PATH/export.sh" >/dev/null
           if ! command -v qemu-system-xtensa >/dev/null 2>&1; then
