@@ -1,0 +1,27 @@
+# ==============================================================================
+# Independent ESP32-S3 QEMU Smoke Test Configuration
+# - 16MB DIO Flash: partitions.csv ends at 0x810000 (> 8MB), and ESP32-S3 QEMU
+#   officially supports 2/4/8/16MB Flash (not 32MB OPI).
+# - UART0 Console: QEMU attaches emulated serial monitor to UART0.
+# - Empty Wi-Fi SSID/Password: guarantees zero-RF offline DEMO mode in svc_weather.
+# ==============================================================================
+
+CONFIG_IDF_TARGET="esp32s3"
+
+# Flash layout compatible with ESP32-S3 QEMU and partitions.csv (ends @ 0x810000)
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# Console on UART0 for QEMU -nographic serial capture
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+
+# Reuse exact repository partition table
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions.csv"
+
+# Zero-RF offline DEMO mode for svc_weather
+CONFIG_EVEREST_WIFI_SSID=""
+CONFIG_EVEREST_WIFI_PASSWORD=""
+
+# Main task stack headroom
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

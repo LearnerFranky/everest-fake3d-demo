@@ -1,0 +1,13 @@
+idf_component_register(
+    SRCS
+        "qemu_smoke_main.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        everest_common
+        svc_assets
+        svc_weather
+        nvs_flash
+        esp_partition
+        esp_rom
+)
