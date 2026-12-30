@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Format Check (clang-format)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install clang-format
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-format
+
+      - name: Run format check
+        run: |
+          if [[ "${{ github.event.before }}" != "" && "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]]; then
+            ./scripts/ci/format_check.sh --diff "${{ github.event.before }}"
+          else
+            ./scripts/ci/format_check.sh
+          fi
+
+  test-host:
+    name: Host Unity Unit Tests
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Linux host Unity unit tests
+        run: ./scripts/ci/test_host.sh
+
+  build-prod:
+    name: Production Firmware Build (ESP32-S3)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    env:
+      IDF_CCACHE_ENABLE: '1'
+      CCACHE_DIR: /github/home/.ccache
+      IDF_COMPONENT_CACHE_PATH: /github/home/.cache/esp_idf_components
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: /github/home/.ccache
+          key: ccache-prod-${{ runner.os }}-idf6.1-${{ hashFiles('sdkconfig.defaults', 'dependencies.lock') }}
+          restore-keys: |
+            ccache-prod-${{ runner.os }}-idf6.1-
+
+      - name: Cache IDF Component Manager downloads
+        uses: actions/cache@v4
+        with:
+          path: /github/home/.cache/esp_idf_components
+          key: idf-comp-prod-${{ hashFiles('dependencies.lock') }}
+          restore-keys: |
+            idf-comp-prod-
+
+      - name: Build production firmware and report size
+        run: ./scripts/ci/build_prod.sh
+
+      - name: Package split firmware artifact
+        run: ./scripts/ci/package_release.sh "${{ github.sha }}" dist/artifact
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: everest-fake3d-demo-esp32s3-${{ github.sha }}
+          path: |
+            dist/artifact/*
+            build/size_report.txt
+          retention-days: 14
+
+  test-qemu:
+    name: QEMU Smoke Test (ESP32-S3)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    env:
+      IDF_CCACHE_ENABLE: '1'
+      CCACHE_DIR: /github/home/.ccache
+      IDF_COMPONENT_CACHE_PATH: /github/home/.cache/esp_idf_components
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: /github/home/.ccache
+          key: ccache-qemu-${{ runner.os }}-idf6.1-${{ hashFiles('tests/qemu_smoke/sdkconfig.defaults', 'components/svc_weather/idf_component.yml') }}
+          restore-keys: |
+            ccache-qemu-${{ runner.os }}-idf6.1-
+
+      - name: Cache IDF Component Manager downloads
+        uses: actions/cache@v4
+        with:
+          path: /github/home/.cache/esp_idf_components
+          key: idf-comp-qemu-${{ hashFiles('components/svc_weather/idf_component.yml') }}
+          restore-keys: |
+            idf-comp-qemu-
+
+      - name: Ensure qemu-system-xtensa is available
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh" >/dev/null
+          if ! command -v qemu-system-xtensa >/dev/null 2>&1; then
+            python3 "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
+            source "$IDF_PATH/export.sh" >/dev/null
+          fi
+          qemu-system-xtensa --version
+
+      - name: Build and run QEMU smoke test
+        run: ./scripts/ci/test_qemu.sh

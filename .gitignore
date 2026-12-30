@@ -25,3 +25,11 @@ __pycache__/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 本地 CI/CD 与测试工程输出
+dist/
+tests/*/build/
+tests/*/sdkconfig
+tests/*/sdkconfig.old
+tests/*/managed_components/
+

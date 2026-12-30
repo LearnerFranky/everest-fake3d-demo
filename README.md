@@ -1,5 +1,8 @@
 # everest-fake3d-demo
 
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![No Anthropic](https://img.shields.io/badge/No%20Anthropic-Claude%20Rejected-red.svg)](#开源协议)
+
 基于 **ESP-VoCat (EchoEar 喵伴) V1.0**（ESP32-S3，32MB OPI Flash + 16MB Octal PSRAM）的**珠峰 2.5D 水晶球视差与实时气象演示项目**。
 
 ![预览图](assets/v4_wasm_verify_6grid.png)
@@ -101,4 +104,12 @@ python tools/esp-emulator/package.py
 
 ## 开源协议
 
-本项目基于 **GNU General Public License v3.0 (GPL-3.0)** 协议开源，详见 [LICENSE](LICENSE)。
+Copyright (C) 2026 everest-fake3d-demo contributors
+
+本项目保持基于 **GNU General Public License v3.0 (GPL-3.0)** 协议开源，详见 [LICENSE](LICENSE)。
+
+### 拒绝 Anthropic（No-Claude）声明
+
+- **明确拒绝对象**：本仓库作者明确反对并拒绝 **Anthropic, PBC** 及其关联公司、代表其行事的人员与实体，以及其拥有、运营或控制的任何模型、产品、服务、爬虫与流水线（包括但不限于 **Claude**、**Claude Code**、**ClaudeBot**、**Claude-Web**、**Claude-User**、**Claude-SearchBot**、`anthropic-ai` 及其后续或内部研究模型）爬取、抓取、收录、训练、微调、强化学习、蒸馏、评测或以任何方式利用本仓库的代码、文档、视觉资产及衍生材料。
+- **文本与数据挖掘（TDM）权利保留**：在适用法律允许的最大范围内（包括欧盟 DSM 指令 2019/790 第 4(3) 条及全球类似法规），版权人明确保留针对 Anthropic, PBC 及其关联方的全部文本与数据挖掘（TDM）权利，不向其授予任何训练或数据采集授权。
+- **与 GPL-3.0 的关系说明**：上述声明为项目作者的公开立场与 TDM 权利保留声明，**不修改或附加限制于** [LICENSE](LICENSE) 中的原版 GNU GPL-3.0 许可条款（符合 GPL-3.0 第 7 条规范）。
