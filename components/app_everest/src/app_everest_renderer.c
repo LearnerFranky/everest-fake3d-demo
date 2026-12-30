@@ -79,7 +79,7 @@ static const char *TAG = "everest_ren";
 #define LENS_R_RIM_FADE_IN      177.5f  /* [177.5, 180.0] 抗锯齿沉入 #030508 贴合物理黑框 */
 #define LENS_R_WALL_OUT         175.5f  /* 连续光滑钢琴黑暗腔内壁外沿 */
 #define LENS_R_INNER_CLIP       174.8f  /* 孤峰与球底雪麓裁剪内口（严格大于 R_BACK=152） */
-#define LENS_R_CLOUD_CLIP       174.0f  /* 暖粉白流云裁剪圆 */
+#define LENS_R_CLOUD_Z          167.5f  /* z=0.38 3D 偏心球腔截面流云裁剪圆 */
 #define LENS_R_GLASS_LIP_IN     174.0f  /* 蓝宝石级极细透明玻璃折光唇边内沿 [174.4, 177.8] */
 #define LENS_R_BACK_PAN         152.0f  /* 午夜钴蓝球腔背板半径 (z=1.00，收窄宽管感) */
 
@@ -94,8 +94,8 @@ static const char *TAG = "everest_ren";
 #define MAX_CLOUD_H_LUT         320     /* 云带行最大 Alpha 剪枝表上限 */
 #define MAX_FG_H_LUT            512     /* 雪麓底座行最大 Alpha 剪枝表上限 */
 
-/* 云海靠球壁 18px 宽柔径向消散羽化 */
-#define CLOUD_FEATHER_PX        18
+/* 云海靠球壁 9px 极窄洁净亮白纯 Alpha 径向消散羽化 */
+#define CLOUD_FEATHER_PX        9
 
 /* 玻璃外唇边与沉黑查找表：以 2x 坐标 (dx2^2 + dy2^2) >> 7 索引 */
 #define LIP_LUT_BASE            928U    /* (2 * 172.3)^2 >> 7 ≈ 928 */
@@ -196,9 +196,9 @@ static uint8_t  s_wall_atten_q8[256];    /* 0=靠前口..255=近内底圆 AO 平
 static uint16_t s_wall_day_bayer[16][128];   /* #03050B -> #131D2F 16 相位 Bayer 预烘焙直出表 */
 static uint16_t s_wall_night_bayer[16][128]; /* #020408 -> #0C1322 16 相位 Bayer 预烘焙直出表 */
 
-/* Layer 3：云海 8-bit raw_a -> 5-bit a5 预查表 + R_CLOUD 内缘 18px 纯 Alpha 径向羽化表 */
+/* Layer 3：云海 8-bit raw_a -> 5-bit a5 预查表 + R_CLOUD 内缘 9px 纯 Alpha 径向羽化表 */
 static uint8_t  s_cloud_a5_lut[256];
-static uint32_t s_cloud_a5_lut_op = 0xFFFFFFFFU;
+static uint32_t s_cloud_a5_lut_key = 0xFFFFFFFFU;
 static uint8_t  s_cloud_edge_alpha_q5[CLOUD_FEATHER_PX + 2];
 
 /* Layer 5A：蓝宝石级 1.8px 极细清透玻璃折光唇边 [174.4, 177.8] + 沉黑 [177.8, 180.0] */
@@ -377,11 +377,13 @@ typedef struct {
     int32_t         r_back_q4;
     bool            wall_visible;   /* 推镜 R_BACK 扩张出屏后置 false */
 
-    /* 固定屏幕中心的裁剪圆（球壳内口 R_INNER_CLIP=174.5，流云圆 R_CLOUD=173.5） */
+    /* 固定屏幕中心的球壳内口 R_INNER_CLIP 与 z=0.38 偏心流云裁剪圆 */
     int32_t         r_inner_clip_sq;
+    int32_t         c_cloud_x;
+    int32_t         c_cloud_y;
     int32_t         r_cloud_clip_sq;
     int32_t         r_cloud_clip_q4;
-    int32_t         r_cloud_feather_sq; /* (r_cloud - 18)^2 */
+    int32_t         r_cloud_feather_sq; /* (r_cloud - 9)^2 */
 
     /* Layer 2：独立抠像微缩珠峰孤峰（z=0.52） */
     const uint16_t *peak_rgb565;
@@ -1120,7 +1122,7 @@ blend_cloud_core_1to1_seg(const uint32_t *src, uint16_t *dst, int count, int y, 
 }
 
 /**
- * @brief 微内核 4B：Layer 3 暖粉白流云靠 R_CLOUD 内缘 18px 纯 Alpha 羽化段（绝不乘黑变黑烟！）
+ * @brief 微内核 4B：Layer 3 亮白云靠偏心 R_CLOUD_Z 内缘 9px 纯 Alpha 羽化段（绝不乘黑变黑烟！）
  */
 static void IRAM_ATTR __attribute__((noinline))
 blend_cloud_feather_seg(const render_frame_ctx_t *ctx, int y, int sx0, int sx1,
@@ -1133,7 +1135,8 @@ blend_cloud_feather_seg(const render_frame_ctx_t *ctx, int y, int sx0, int sx1,
     const bool pow2_w = ctx->cloud_pow2_w;
     const int32_t du = ctx->cloud_du_fp;
     const int32_t rc_q4 = ctx->r_cloud_clip_q4;
-    const int32_t dy = y - FB_HALF_H;
+    const int32_t ccx = ctx->c_cloud_x;
+    const int32_t dy = y - ctx->c_cloud_y;
     const uint32_t dy2 = (uint32_t)(dy * dy);
     int32_t u_fp = ctx->cloud_u0_fp + sx0 * du;
 
@@ -1145,7 +1148,7 @@ blend_cloud_feather_seg(const render_frame_ctx_t *ctx, int y, int sx0, int sx1,
         if (a5 == 0U) {
             continue;
         }
-        int32_t dx = x - FB_HALF_W;
+        int32_t dx = x - ccx;
         uint32_t sq_idx = (dy2 + (uint32_t)(dx * dx)) >> 5;
         if (sq_idx > 1023U) {
             sq_idx = 1023U;
@@ -1185,7 +1188,8 @@ blend_cloud_general_row(const render_frame_ctx_t *ctx, int y, int x0, int x1,
     const int32_t du = ctx->cloud_du_fp;
     const uint32_t fb_sp = ctx->cloud_fallback_sp;
     const bool is_day = ctx->is_day;
-    const int32_t dy = y - FB_HALF_H;
+    const int32_t ccx = ctx->c_cloud_x;
+    const int32_t dy = y - ctx->c_cloud_y;
     const uint32_t dy2 = (uint32_t)(dy * dy);
     int32_t u_fp = ctx->cloud_u0_fp + x0 * du;
 
@@ -1197,7 +1201,7 @@ blend_cloud_general_row(const render_frame_ctx_t *ctx, int y, int x0, int x1,
             continue;
         }
         if (need_feather && (x < fx0 || x > fx1)) {
-            int32_t dx = x - FB_HALF_W;
+            int32_t dx = x - ccx;
             uint32_t sq_idx = (dy2 + (uint32_t)(dx * dx)) >> 5;
             if (sq_idx > 1023U) {
                 sq_idx = 1023U;
@@ -1254,7 +1258,7 @@ blend_v4_cloud_row(const render_frame_ctx_t *ctx, int y, int x0, int x1, uint16_
     int fx1 = x1;
     bool need_feather = ctx->wall_visible;
     if (need_feather) {
-        if (!compute_circle_span(y, FB_HALF_W, FB_HALF_H, ctx->r_cloud_feather_sq, x0, x1, &fx0, &fx1)) {
+        if (!compute_circle_span(y, ctx->c_cloud_x, ctx->c_cloud_y, ctx->r_cloud_feather_sq, x0, x1, &fx0, &fx1)) {
             fx0 = x1 + 1;
             fx1 = x0 - 1;
         }
@@ -1522,14 +1526,14 @@ render_single_row(const render_frame_ctx_t *ctx, int y, uint16_t *const line_buf
         blend_v4_peak_row(ctx, y, in_x0, in_x1, line_buf);
     }
 
-    /* 4. Layer 3：缠绕山腰的暖粉白蓬松流云 (z=0.38，裁于 R_CLOUD=173.5 并带 18px 柔羽化) */
-    if (ctx->cloud_enabled) {
-        int cl_x0 = bx0;
-        int cl_x1 = bx1;
+    /* 4. Layer 3：z=0.38 偏心球腔截面亮白云（9px 极窄纯 Alpha 羽化，严格约束于球壳内口） */
+    if (ctx->cloud_enabled && has_inner) {
+        int cl_x0 = in_x0;
+        int cl_x1 = in_x1;
         bool has_cloud_span = true;
         if (ctx->wall_visible) {
-            has_cloud_span = compute_circle_span(y, FB_HALF_W, FB_HALF_H, ctx->r_cloud_clip_sq,
-                                                 bx0, bx1, &cl_x0, &cl_x1);
+            has_cloud_span = compute_circle_span(y, ctx->c_cloud_x, ctx->c_cloud_y, ctx->r_cloud_clip_sq,
+                                                 in_x0, in_x1, &cl_x0, &cl_x1);
         }
         if (has_cloud_span) {
             blend_v4_cloud_row(ctx, y, cl_x0, cl_x1, line_buf);
@@ -1608,12 +1612,12 @@ render_single_row_prof(const render_frame_ctx_t *ctx, int y, uint16_t *const lin
     }
     int64_t t2 = esp_timer_get_time();
 
-    if (ctx->cloud_enabled) {
-        int cl_x0 = bx0, cl_x1 = bx1;
+    if (ctx->cloud_enabled && has_inner) {
+        int cl_x0 = in_x0, cl_x1 = in_x1;
         bool has_cloud_span = true;
         if (ctx->wall_visible) {
-            has_cloud_span = compute_circle_span(y, FB_HALF_W, FB_HALF_H, ctx->r_cloud_clip_sq,
-                                                 bx0, bx1, &cl_x0, &cl_x1);
+            has_cloud_span = compute_circle_span(y, ctx->c_cloud_x, ctx->c_cloud_y, ctx->r_cloud_clip_sq,
+                                                 in_x0, in_x1, &cl_x0, &cl_x1);
         }
         if (has_cloud_span) {
             blend_v4_cloud_row(ctx, y, cl_x0, cl_x1, line_buf);
@@ -2578,9 +2582,9 @@ static void build_lookup_tables(void)
         }
     }
 
-    /* 7. Layer 3 流云靠 R_CLOUD 内缘 18px 纯 Alpha 径向消散羽化表（绝不乘黑变黑烟！） */
+    /* 7. Layer 3 流云靠偏心 R_CLOUD_Z 内缘 9px 极窄洁净亮白纯 Alpha 径向羽化表 */
     for (int d = 0; d < CLOUD_FEATHER_PX + 2; d++) {
-        float cw = clamp_f32(((float)d - 2.0f) / (float)(CLOUD_FEATHER_PX - 2), 0.0f, 1.0f);
+        float cw = clamp_f32(((float)d - 1.0f) / (float)(CLOUD_FEATHER_PX - 1), 0.0f, 1.0f);
         float a_mul = cw * cw * (3.0f - 2.0f * cw);
         s_cloud_edge_alpha_q5[d] = (uint8_t)clamp_i32((int)lrintf(a_mul * 32.0f), 0, 32);
     }
@@ -3151,7 +3155,7 @@ esp_err_t everest_renderer_init(const everest_assets_t *assets)
     s_cleared_fbs[0] = NULL;
     s_cleared_fbs[1] = NULL;
     s_wall_lut_valid = false;
-    s_cloud_a5_lut_op = 0xFFFFFFFFU;
+    s_cloud_a5_lut_key = 0xFFFFFFFFU;
 
     if (!s_initialized) {
         build_lookup_tables();
@@ -3313,7 +3317,7 @@ void everest_renderer_render_frame(uint16_t *fb_rgb565_be,
                              cw_f * 0.500f - pan_cx_max_off,
                              cw_f * 0.500f + pan_cx_max_off);
     float pan_cy_max = ch_f - 1.0f - (float)FB_HALF_H * scale_pan;
-    float pan_cy_tip = peak_y + ((float)FB_HALF_H - 94.0f) * scale_pan;
+    float pan_cy_tip = peak_y + ((float)FB_HALF_H - 102.0f) * scale_pan;
     float pan_cy = clamp_f32(pan_cy_tip, (float)FB_HALF_H * scale_pan * 0.50f, pan_cy_max);
 
     /* 推镜焦点：(peak_x, peak_y - 36)，上方纯净午夜蓝高空完美承托毛玻璃 HUD */
@@ -3342,12 +3346,13 @@ void everest_renderer_render_frame(uint16_t *fb_rgb565_be,
     const float pk_step = cur_scale * pk_ratio_x;
     const float pk_z_mul = 0.52f + (0.28f - 0.52f) * zoom_t;
 
-    /* 6. Layer 3：暖粉白无缝流云（z=0.38，推镜透明度柔和降至 ~0.26） */
+    /* 6. Layer 3：实时天气动态云量（透明度 + 软阈值收缩双维度映射，热循环 0 额外开销） */
     const float wind_kmh = (weather != NULL && isfinite(weather->wind_speed_kmh))
                                ? clamp_f32(weather->wind_speed_kmh, 0.0f, 140.0f) : 36.0f;
     const float wind_dir = (weather != NULL && isfinite(weather->wind_dir_deg))
                                ? weather->wind_dir_deg : 270.0f;
     const uint8_t cloud_pct = (weather != NULL) ? weather->cloud_cover_pct : 45;
+    const uint8_t wmo_code = (weather != NULL) ? weather->weather_code : 0;
     const bool is_day = (weather != NULL) ? weather->is_day : true;
 
     const bool has_cloud = (s_assets.cloud_alpha != NULL) &&
@@ -3373,8 +3378,21 @@ void everest_renderer_render_frame(uint16_t *fb_rgb565_be,
         s_cloud_scroll_u -= cl_w_f;
     }
 
-    float cl_op_pan = 0.84f + 0.16f * ((float)cloud_pct / 100.0f);
-    float cl_op = cl_op_pan + (0.26f - cl_op_pan) * zoom_t;
+    float eff_pct = clamp_f32((float)cloud_pct, 0.0f, 100.0f);
+    if (wmo_code == 3 || wmo_code == 45 || wmo_code == 48 || wmo_code == 75 || wmo_code >= 95) {
+        eff_pct = fmaxf(eff_pct, 75.0f);
+    }
+    float cl_op_pan;
+    uint8_t cloud_cut_u8;
+    if (eff_pct <= 3.0f) {
+        cl_op_pan = 0.0f;
+        cloud_cut_u8 = 255U;
+    } else {
+        float c = eff_pct * 0.01f;
+        cl_op_pan = powf(c, 0.68f);
+        cloud_cut_u8 = (uint8_t)clamp_i32((int)lrintf((1.0f - c) * 96.0f), 0, 120);
+    }
+    float cl_op = cl_op_pan * (1.0f - 0.70f * zoom_t);
     uint32_t cloud_opacity_q8 = (uint32_t)clamp_i32((int)lrintf(cl_op * 256.0f), 0, 256);
 
     /* 7. 确保新帧缓冲圆外 21.5% 死区已清黑 */
@@ -3393,10 +3411,14 @@ void everest_renderer_render_frame(uint16_t *fb_rgb565_be,
     ctx->r_back_q4 = (int32_t)lrintf(r_back * 16.0f);
     ctx->wall_visible = wall_visible;
 
+    const float cl_z_mul = 0.38f + (0.14f - 0.38f) * zoom_t;
+    float r_cloud = LENS_R_CLOUD_Z + 28.0f * zoom_t;
     ctx->r_inner_clip_sq = (int32_t)lrintf(LENS_R_INNER_CLIP * LENS_R_INNER_CLIP);
-    ctx->r_cloud_clip_sq = (int32_t)lrintf(LENS_R_CLOUD_CLIP * LENS_R_CLOUD_CLIP);
-    ctx->r_cloud_clip_q4 = (int32_t)lrintf(LENS_R_CLOUD_CLIP * 16.0f);
-    float r_cf = LENS_R_CLOUD_CLIP - (float)CLOUD_FEATHER_PX;
+    ctx->c_cloud_x = FB_HALF_W - (int32_t)lrintf(cl_z_mul * eye_x);
+    ctx->c_cloud_y = FB_HALF_H - (int32_t)lrintf(cl_z_mul * eye_y);
+    ctx->r_cloud_clip_sq = (int32_t)lrintf(r_cloud * r_cloud);
+    ctx->r_cloud_clip_q4 = (int32_t)lrintf(r_cloud * 16.0f);
+    float r_cf = r_cloud - (float)CLOUD_FEATHER_PX;
     ctx->r_cloud_feather_sq = (int32_t)lrintf(r_cf * r_cf);
 
     ctx->peak_rgb565 = active_peak;
@@ -3417,9 +3439,8 @@ void everest_renderer_render_frame(uint16_t *fb_rgb565_be,
     ctx->peak_is_pan480 = use_pan480;
 
     /* Layer 3：流云参数 */
-    ctx->cloud_enabled = has_cloud && (cloud_opacity_q8 > 4U);
+    ctx->cloud_enabled = has_cloud && (cloud_opacity_q8 > 4U) && (cloud_cut_u8 < 255U);
     if (ctx->cloud_enabled) {
-        const float cl_z_mul = 0.38f + (0.14f - 0.38f) * zoom_t;
         const float base_yoff = (s_assets.format_version >= 3 && s_assets.cloud_y_offset > 0)
                                     ? (float)s_assets.cloud_y_offset : 144.0f;
         const float cl_y0 = base_yoff + (242.0f - base_yoff) * zoom_t - cl_z_mul * eye_y;
@@ -3432,16 +3453,19 @@ void everest_renderer_render_frame(uint16_t *fb_rgb565_be,
             dv_cl = ((float)(s_assets.cloud_h - 1)) / 200.0f;
         }
 
-        if (s_cloud_a5_lut_op != cloud_opacity_q8) {
+        uint32_t lut_key = (cloud_opacity_q8 << 8) | (uint32_t)cloud_cut_u8;
+        if (s_cloud_a5_lut_key != lut_key) {
+            uint32_t span = 255U - (uint32_t)cloud_cut_u8;
             for (uint32_t a = 0; a < 256U; a++) {
-                if (a <= 4U) {
+                if (a <= (uint32_t)cloud_cut_u8 || a <= 4U) {
                     s_cloud_a5_lut[a] = 0U;
                 } else {
-                    uint32_t a5 = (a * cloud_opacity_q8 + 1024U) >> 11;
+                    uint32_t a_eff = ((a - (uint32_t)cloud_cut_u8) * 255U) / span;
+                    uint32_t a5 = (a_eff * cloud_opacity_q8 + 1024U) >> 11;
                     s_cloud_a5_lut[a] = (uint8_t)((a5 > 32U) ? 32U : a5);
                 }
             }
-            s_cloud_a5_lut_op = cloud_opacity_q8;
+            s_cloud_a5_lut_key = lut_key;
         }
 
         ctx->cloud_alpha = s_assets.cloud_alpha;

@@ -1,33 +1,20 @@
 #!/usr/bin/env python3
 """
-ESP-VoCat V1.0 (360x360 圆形 IPS) 珠穆朗玛峰 V4「球内微缩珠峰 (Sphere Diorama)」
+ESP-VoCat V1.0 (360x360 圆形 IPS) 珠穆朗玛峰 V4.6 方案 A「钢琴黑球腔 + 哈苏实拍日照金山」
 EVST v4 视觉资产离线打包与四宫格预览工具
 
-功能（零第三方依赖；若安装 Pillow 自动加速，否则自动调用 Windows .NET System.Drawing 无损解码）：
-1. 读取 assets/src_v4/ 中 3 张 Nano Banana 1024x1024 原画：
-   - v4_layer1_miniature_peak.jpg  (纯亮绿幕 #00FF00 背景独立微缩孤峰雕塑)
-   - v4_layer2_warm_clouds.jpg     (纯黑 #000000 背景蓬松暖粉白软云)
-   - v4_layer3_base_ridge.jpg      (纯亮绿幕 #00FF00 背景极低矮球底暗蓝雪麓底座)
-2. 独立微缩孤峰 (720x720 RGB565-BE + Alpha8)：
-   - 1024px 全分辨率色差抠像 + 1px 收缩去 JPEG 振铃 + 严格 0 绿溢 Despill (G <= max(R, B))；
-   - 无损保留炽热橘金/琥珀峰顶高光与高反差冰蓝冷白雪岩纹理；
-   - Premultiplied Alpha 面积滤波下采样至 720x720，实测主峰顶 (peak_x, peak_y) 与安全行 peak_sky_row；
-   - IGN 非周期轻抖动编码 RGB565-BE (1,036,800 B) + 量化后 0 绿溢二次夹紧，透明区清 0x0000，
-     附带 8-bit 抗锯齿 Alpha 遮罩 (518,400 B)。
-3. 极低矮球底暗蓝雪麓底座 (460x160 RGB565-BE + Alpha8, fg_y_offset=300)：
-   - 1024px 全分辨率色差抠像 + 1px 收缩 + 严格 0 绿溢 + 冷暗深蓝雪调 + 底部 18% 柔和沉黑；
-   - Premultiplied Alpha 下采样至 460x460 后校验非零顶行 >= 300（若略高则自动等比下压对齐）；
-   - 编码 RGB565-BE (147,200 B) + Alpha8 (73,600 B)。
-4. 缠绕山腰的蓬松暖粉白软云 (512x220 RGB565-BE + Alpha8, cloud_y_offset=144)：
-   - 智能裁剪有效云带并经 160px 超宽余弦交叉羽化拼接为 100% 横向无缝循环 512x220；
-   - 按 max(R,G,B) 亮度提取丝滑 Alpha + 去黑底反乘 (Unpremultiply)，完整保留暖粉/桃白高光与淡紫蓝阴影；
-   - 编码 RGB565-BE (225,280 B) + Alpha8 (112,640 B)。
-5. 严格按 64 字节小端 EVST v4 协议封装 assets/everest_assets.bin（总大小 2,113,984 B，6 段连续排布 + 全数据区 IEEE CRC32 自校验）。
-6. 直接从打包后的 EVST v4 RGB565-BE 与 Alpha8 数据渲染 1:1 360x360 四宫格预览图 assets/v4_sphere_diorama_preview.png
-   （模拟连续光滑球腔内壁 + 午夜藏蓝背板 + 孤峰遮挡内壁 + 暖粉软云 + 低矮底座 + 玻璃外唇边与顶弧新月反光 + 推镜 HUD）。
+输入源（方案 A）：
+- 主峰：assets/src_v3/v3_layer1_everest_peak.jpg  (哈苏实拍日照金山，逐行中位数+BFS天际线抠像+8邻域最大连通域过滤)
+- 流云：assets/src_v3/v3_layer2_clouds.jpg        (同源实拍暖白积云，160px 余弦横向无缝化+去黑底反乘+极克制暖金微光)
+- 底座：assets/src_v4/v4_layer3_base_ridge.jpg    (极低矮球底雪麓，绿幕抠像+自然冷岩雪调+底部18%沉黑)
+
+输出：
+- EVST v4 资产包：assets/everest_assets.bin (64B Header + 2,113,920B 6 段连续排布 = 2,113,984B，CRC32 自校验)
+- 四宫格预览图  ：assets/v4_sphere_diorama_preview.png (对齐 V4.6 钢琴黑内壁 + z=0.38 偏心亮白云 + 9px 纯 Alpha 羽化 + 无顶弧灰雾)
 """
 
 import argparse
+from collections import deque
 import math
 import os
 import shutil
@@ -52,9 +39,9 @@ HEADER_SIZE = 64
 PEAK_W, PEAK_H = 720, 720
 FG_FULL_SZ = 460
 FG_W, FG_H = 460, 160
-FG_Y_OFFSET = 300        # 球底暗蓝雪麓底座在 460x460 全景坐标系中的起始 Y (300..459)
+FG_Y_OFFSET = 300        # 球底暗岩雪麓底座在 460x460 全景坐标系中的起始 Y (300..459)
 CLOUD_W, CLOUD_H = 512, 220
-CLOUD_Y_OFFSET = 144     # 暖粉软云在 360 圆屏全景零倾角下的 1:1 基准起始 Y (144..363)
+CLOUD_Y_OFFSET = 144     # 中景实拍流云在 360 圆屏全景零倾角下的 1:1 基准起始 Y (144..363)
 
 EXPECTED_DATA_SIZE = (
     PEAK_W * PEAK_H * 2
@@ -65,14 +52,13 @@ EXPECTED_DATA_SIZE = (
     + CLOUD_W * CLOUD_H
 )  # 2,113,920 B
 
-# 标准递归 4x4 Bayer 有序抖动矩阵（值域 0..15，消除 RGB565 色彩断层）
+# 标准 4x4 Bayer 有序抖动矩阵 (0..15)
 BAYER_16 = (
     (0, 8, 2, 10),
     (12, 4, 14, 6),
     (3, 11, 1, 9),
     (15, 7, 13, 5),
 )
-BAYER_4X4 = tuple(tuple((v + 0.5) / 16.0 - 0.5 for v in row) for row in BAYER_16)
 
 FONT_5X7 = {
     ' ': (0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
@@ -265,8 +251,8 @@ def resize_rgb_area(src: bytearray, sw: int, sh: int, dw: int, dh: int) -> bytea
     return out
 
 
-def resize_rgba_premul_area(src_rgba: bytearray, sw: int, sh: int, dw: int, dh: int, despill: bool = True) -> bytearray:
-    """Premultiplied Alpha 面积盒滤波重采样，100% 杜绝透明绿幕背景向前景边缘渗色。"""
+def resize_rgba_premul_area(src_rgba: bytearray, sw: int, sh: int, dw: int, dh: int, despill: bool = False) -> bytearray:
+    """Premultiplied Alpha 面积盒滤波重采样，杜绝透明背景向前景边缘渗色。"""
     if sw == dw and sh == dh:
         return bytearray(src_rgba)
     out = bytearray(dw * dh * 4)
@@ -330,46 +316,51 @@ def resize_rgba_premul_area(src_rgba: bytearray, sw: int, sh: int, dw: int, dh: 
     return out
 
 
-# ==================== RGB888 -> RGB565 大端编码 (标准 4x4 Bayer 全步长抖动 + 0 绿溢夹紧) ====================
+# ==================== RGB888 -> RGB565 大端编码 (标准 4x4 Bayer 抖动 + 可选双标准 0 绿溢) ====================
 def encode_rgb565_be(
     rgb: bytearray,
     w: int,
     h: int,
-    dither_strength: float = 1.0,
     alpha_mask: bytearray | None = None,
     enforce_no_green_spill: bool = False,
 ) -> bytearray:
     """
-    编码为 RGB565 大端字节序 (Big-Endian)，采用标准递归 4x4 Bayer 有序抖动 (BAYER_16)：
-    - 全步长 s_rb=8.0 / s_g=4.0 在 RGB565 量化前执行，彻底消除暗蓝/云边/雪坡断层；
-    - 透明像素 (a==0) 强制写 0x0000；
-    - 若 enforce_no_green_spill=True，量化后校验并夹紧 g6，确保 //31 与位扩展还原均 0 绿溢。
+    使用标准 4x4 Bayer 有序抖动编码 RGB565 大端字节序 (Big-Endian)：
+    - 若提供 alpha_mask，全透明像素 (a==0) 清零为 0x0000；
+    - 若 enforce_no_green_spill=True，量化至 5-6-5 后同时校验 //31 与位扩展两种还原，
+      确保 g8 <= max(r8, b8) 严格 0 绿溢。
     """
     out = bytearray(w * h * 2)
     dst = 0
-    s_rb = 8.0 * dither_strength
-    s_g = 4.0 * dither_strength
+    s_rb = 31.0 / 255.0
+    s_g = 63.0 / 255.0
     for y in range(h):
         row3 = y * w * 3
         row1 = y * w
-        brow = BAYER_4X4[y & 3]
+        brow = BAYER_16[y & 3]
         for x in range(w):
             if alpha_mask is not None and alpha_mask[row1 + x] == 0:
                 out[dst] = 0
                 out[dst + 1] = 0
                 dst += 2
                 continue
-            d = brow[x & 3]
+            tb = (brow[x & 3] + 0.5) * 0.0625
             idx = row3 + x * 3
-            r = rgb[idx] + d * s_rb
-            g = rgb[idx + 1] + d * s_g
-            b = rgb[idx + 2] + d * s_rb
-            ri = 0 if r < 0 else (255 if r > 255 else int(r + 0.5))
-            gi = 0 if g < 0 else (255 if g > 255 else int(g + 0.5))
-            bi = 0 if b < 0 else (255 if b > 255 else int(b + 0.5))
-            r5 = ri >> 3
-            g6 = gi >> 2
-            b5 = bi >> 3
+            r5 = int(math.floor(rgb[idx] * s_rb + tb))
+            g6 = int(math.floor(rgb[idx + 1] * s_g + tb))
+            b5 = int(math.floor(rgb[idx + 2] * s_rb + tb))
+            if r5 < 0:
+                r5 = 0
+            elif r5 > 31:
+                r5 = 31
+            if g6 < 0:
+                g6 = 0
+            elif g6 > 63:
+                g6 = 63
+            if b5 < 0:
+                b5 = 0
+            elif b5 > 31:
+                b5 = 31
             if enforce_no_green_spill:
                 r8_a = (r5 * 255) // 31
                 b8_a = (b5 * 255) // 31
@@ -414,14 +405,344 @@ def count_rgb565_green_spill(buf_be: bytearray, alpha_mask: bytearray, w: int, h
     return solid, spill
 
 
-# ==================== 通用 1024px 全分辨率绿幕色差抠像 + 1px 收缩 ====================
+# ==================== 8 邻域连通域过滤（彻底剔除孤立悬浮碎屑） ====================
+def _filter_largest_connected_component_8(fg_mask: bytearray, w: int, h: int, min_keep_area: int = 200) -> dict:
+    """
+    在非背景二值掩码 fg_mask (1=前景, 0=背景) 上执行 8 邻域连通域扫描：
+    - 仅保留包含山体主体的最大连通域；
+    - 所有非最大连通域（含面积 < min_keep_area 的孤立悬浮蓝天碎屑）全部清零并计入统计。
+    """
+    n = w * h
+    visited = bytearray(n)
+    best_comp = []
+    comp_count = 0
+    removed_comps = 0
+    removed_px = 0
+    removed_small_comps = 0
+    removed_small_px = 0
+
+    for start in range(n):
+        if not fg_mask[start] or visited[start]:
+            continue
+        comp_count += 1
+        comp = []
+        q = deque([start])
+        visited[start] = 1
+        while q:
+            idx = q.popleft()
+            comp.append(idx)
+            x = idx % w
+            y = idx // w
+            x0 = x - 1 if x > 0 else 0
+            x1 = x + 1 if x + 1 < w else w - 1
+            y0 = y - 1 if y > 0 else 0
+            y1 = y + 1 if y + 1 < h else h - 1
+            for ny in range(y0, y1 + 1):
+                nr = ny * w
+                for nx in range(x0, x1 + 1):
+                    ni = nr + nx
+                    if fg_mask[ni] and not visited[ni]:
+                        visited[ni] = 1
+                        q.append(ni)
+        if len(comp) > len(best_comp):
+            if best_comp:
+                sz = len(best_comp)
+                removed_comps += 1
+                removed_px += sz
+                if sz < min_keep_area:
+                    removed_small_comps += 1
+                    removed_small_px += sz
+                for pi in best_comp:
+                    fg_mask[pi] = 0
+            best_comp = comp
+        else:
+            sz = len(comp)
+            removed_comps += 1
+            removed_px += sz
+            if sz < min_keep_area:
+                removed_small_comps += 1
+                removed_small_px += sz
+            for pi in comp:
+                fg_mask[pi] = 0
+
+    return {
+        "total_components": comp_count,
+        "largest_area": len(best_comp),
+        "removed_components": removed_comps,
+        "removed_pixels": removed_px,
+        "removed_small_components": removed_small_comps,
+        "removed_small_pixels": removed_small_px,
+    }
+
+
+# ==================== 段 1 & 2: V3 哈苏实拍日照金山天际线抠像 + 8 邻域去碎屑 (720x720) ====================
+def build_v3_peak_v46(
+    src_rgb: bytearray,
+    sw: int,
+    sh: int,
+    out_w: int = PEAK_W,
+    out_h: int = PEAK_H,
+) -> tuple[bytearray, bytearray, dict]:
+    """
+    方案 A 主峰处理（严格保留 V3 哈苏实拍日照金山原汁原味摄影光影与色彩）：
+    1. 逐行左右宽带中位数自适应天空参考色 + 9 行平滑；
+    2. 顶部 BFS 泛洪连通域标记天空；
+    3. 非背景像素 8 邻域连通域过滤：仅保留最大山体连通域（剔除所有面积 < 200px 孤立悬浮碎屑）；
+    4. 交界 1px 抗锯齿 + 去天蓝溢边；
+    5. Premultiplied Alpha 下采样至 720x720 后再次执行 8 邻域连通域检查并实测 (peak_x, peak_y, peak_sky_row)。
+    """
+    # 1. 每行天空参考色：左右两侧宽带中位数
+    sky_profile = []
+    for y in range(sh):
+        rs, gs, bs = [], [], []
+        row = y * sw * 3
+        for x in list(range(6, 54, 4)) + list(range(sw - 54, sw - 6, 4)):
+            i = row + x * 3
+            r, g, b = src_rgb[i], src_rgb[i + 1], src_rgb[i + 2]
+            if b > r + 22 and b > g + 8 and r < 70:
+                rs.append(r)
+                gs.append(g)
+                bs.append(b)
+        if len(rs) >= 4:
+            rs.sort()
+            gs.sort()
+            bs.sort()
+            m = len(rs) // 2
+            sky_profile.append((float(rs[m]), float(gs[m]), float(bs[m])))
+        elif sky_profile:
+            sky_profile.append(sky_profile[-1])
+        else:
+            sky_profile.append((6.0, 32.0, 74.0))
+
+    # 2. 9 行平滑
+    sky_smooth = []
+    for y in range(sh):
+        y0, y1 = max(0, y - 4), min(sh, y + 5)
+        n = float(y1 - y0)
+        sky_smooth.append((
+            sum(sky_profile[k][0] for k in range(y0, y1)) / n,
+            sum(sky_profile[k][1] for k in range(y0, y1)) / n,
+            sum(sky_profile[k][2] for k in range(y0, y1)) / n,
+        ))
+
+    # 3. 逐像素纯蓝天判定
+    is_sky = bytearray(sw * sh)
+    y_lim = int(sh * 0.78)
+    for y in range(y_lim):
+        sr, sg, sb = sky_smooth[y]
+        row = y * sw * 3
+        off = y * sw
+        for x in range(sw):
+            i = row + x * 3
+            r, g, b = src_rgb[i], src_rgb[i + 1], src_rgb[i + 2]
+            dr = r - sr
+            dg = g - sg
+            db = b - sb
+            if b > r + 20 and b > g + 8 and dr < 14 and dg < 18 and abs(db) < 34:
+                is_sky[off + x] = 1
+            elif y < int(sh * 0.30) and b > r + 15:
+                is_sky[off + x] = 1
+
+    # 4. 顶部 BFS 泛洪连通域标记天空
+    bg = bytearray(sw * sh)
+    q = deque()
+    for x in range(sw):
+        if is_sky[x]:
+            bg[x] = 1
+            q.append(x)
+    while q:
+        idx = q.popleft()
+        x = idx % sw
+        y = idx // sw
+        if x > 0:
+            ni = idx - 1
+            if not bg[ni] and is_sky[ni]:
+                bg[ni] = 1
+                q.append(ni)
+        if x + 1 < sw:
+            ni = idx + 1
+            if not bg[ni] and is_sky[ni]:
+                bg[ni] = 1
+                q.append(ni)
+        if y + 1 < y_lim:
+            ni = idx + sw
+            if not bg[ni] and is_sky[ni]:
+                bg[ni] = 1
+                q.append(ni)
+        if y > 0:
+            ni = idx - sw
+            if not bg[ni] and is_sky[ni]:
+                bg[ni] = 1
+                q.append(ni)
+
+    # 4.5 边界迭代剥离残留亮青蓝天空光晕（中央天空比左右暗角更亮，最多 6 轮紧贴 bg 剥离）
+    for _pass in range(6):
+        peel = []
+        for y in range(1, y_lim):
+            row = y * sw
+            r3 = y * sw * 3
+            for x in range(1, sw - 1):
+                idx = row + x
+                if bg[idx]:
+                    continue
+                if not (bg[idx - 1] or bg[idx + 1] or bg[idx - sw] or bg[idx + sw]):
+                    continue
+                i3 = r3 + x * 3
+                r, g, b = src_rgb[i3], src_rgb[i3 + 1], src_rgb[i3 + 2]
+                # 哈苏亮青蓝天空特征：强烈偏青蓝 (b-r > 24, b-g > 8, r < 82, g < 126)
+                if b > r + 24 and b > g + 8 and r < 82 and g < 126:
+                    peel.append(idx)
+        if not peel:
+            break
+        for idx in peel:
+            bg[idx] = 1
+
+    # 5. 非背景像素 8 邻域连通域过滤（彻底清零峰尖左上 1~2px 蓝天碎屑与悬浮孤岛！）
+    fg_mask = bytearray(sw * sh)
+    for i in range(sw * sh):
+        if not bg[i]:
+            fg_mask[i] = 1
+    cc_1024 = _filter_largest_connected_component_8(fg_mask, sw, sh, min_keep_area=200)
+    for i in range(sw * sh):
+        bg[i] = 0 if fg_mask[i] else 1
+
+    # 6. 交界 1px 抗锯齿 Alpha
+    alpha_aa = bytearray(sw * sh)
+    for i in range(sw * sh):
+        alpha_aa[i] = 0 if bg[i] else 255
+    for y in range(1, sh - 1):
+        row = y * sw
+        for x in range(1, sw - 1):
+            if bg[row + x]:
+                continue
+            bg_cnt = (
+                bg[row + x - 1] + bg[row + x + 1]
+                + bg[row - sw + x] + bg[row + sw + x]
+                + bg[row - sw + x - 1] + bg[row - sw + x + 1]
+                + bg[row + sw + x - 1] + bg[row + sw + x + 1]
+            )
+            if bg_cnt >= 5:
+                alpha_aa[row + x] = 0
+            elif bg_cnt > 0:
+                alpha_aa[row + x] = int(255 * (1.0 - bg_cnt / 9.0))
+
+    # 抗锯齿后二次清理孤立悬浮块（防止交界切割产生新的孤立点）
+    fg_mask_aa = bytearray(sw * sh)
+    for i in range(sw * sh):
+        if alpha_aa[i] > 0:
+            fg_mask_aa[i] = 1
+    cc_1024_aa = _filter_largest_connected_component_8(fg_mask_aa, sw, sh, min_keep_area=200)
+    for i in range(sw * sh):
+        if not fg_mask_aa[i]:
+            alpha_aa[i] = 0
+
+    # 7. 去天蓝溢边，100% 保留原汁原味哈苏山体 RGB
+    rgba_1024 = bytearray(sw * sh * 4)
+    for y in range(sh):
+        sr, sg, sb = sky_smooth[y]
+        r_off = y * sw * 3
+        a_off = y * sw * 4
+        row = y * sw
+        for x in range(sw):
+            a = alpha_aa[row + x]
+            if a == 0:
+                continue
+            i3 = r_off + x * 3
+            r, g, b = src_rgb[i3], src_rgb[i3 + 1], src_rgb[i3 + 2]
+            if a < 245:
+                af = a / 255.0
+                if af > 0.15:
+                    r = int(_clamp((r - sr * (1.0 - af)) / af, 0.0, 255.0) + 0.5)
+                    g = int(_clamp((g - sg * (1.0 - af)) / af, 0.0, 255.0) + 0.5)
+                    b = int(_clamp((b - sb * (1.0 - af)) / af, 0.0, 255.0) + 0.5)
+                b = min(b, int(max(r, g) * 1.15 + 12))
+            i4 = a_off + x * 4
+            rgba_1024[i4] = r
+            rgba_1024[i4 + 1] = g
+            rgba_1024[i4 + 2] = b
+            rgba_1024[i4 + 3] = a
+
+    # 8. Premultiplied Alpha 面积滤波下采样至 720x720
+    peak_720 = resize_rgba_premul_area(rgba_1024, sw, sh, out_w, out_h, despill=False)
+
+    # 在最终 720x720 遮罩上再跑一遍 8 邻域连通域校验，确保 0 悬浮碎屑
+    fg_mask_720 = bytearray(out_w * out_h)
+    for i in range(out_w * out_h):
+        if peak_720[i * 4 + 3] > 0:
+            fg_mask_720[i] = 1
+    cc_720 = _filter_largest_connected_component_8(fg_mask_720, out_w, out_h, min_keep_area=200)
+
+    peak_rgb = bytearray(out_w * out_h * 3)
+    peak_alpha = bytearray(out_w * out_h)
+    solid_cnt = 0
+    raw_green_cnt = 0
+    for i in range(out_w * out_h):
+        if not fg_mask_720[i]:
+            continue
+        i4 = i * 4
+        a = peak_720[i4 + 3]
+        peak_alpha[i] = a
+        if a > 0:
+            solid_cnt += 1
+            r, g, b = peak_720[i4], peak_720[i4 + 1], peak_720[i4 + 2]
+            if g > (r if r >= b else b):
+                raw_green_cnt += 1
+            i3 = i * 3
+            peak_rgb[i3] = r
+            peak_rgb[i3 + 1] = g
+            peak_rgb[i3 + 2] = b
+
+    # 9. 从最终 720x720 peak_alpha 实测主峰精确坐标 (peak_x, peak_y) 与纯透明安全行 peak_sky_row
+    min_any_y = out_h
+    peak_y = out_h
+    for y in range(out_h):
+        row = y * out_w
+        nz = 0
+        strong = 0
+        for x in range(out_w):
+            av = peak_alpha[row + x]
+            if av > 0:
+                nz += 1
+                if av >= 64:
+                    strong += 1
+        if nz > 0 and min_any_y == out_h:
+            min_any_y = y
+        if strong >= 2 and peak_y == out_h:
+            peak_y = y
+            break
+    if peak_y >= out_h:
+        peak_y = int(out_h * 0.30)
+    if min_any_y >= out_h:
+        min_any_y = peak_y
+
+    wx_sum = 0.0
+    w_sum = 0.0
+    for y in range(peak_y, min(out_h, peak_y + 3)):
+        row = y * out_w
+        for x in range(out_w):
+            av = peak_alpha[row + x]
+            if av >= 48:
+                wx_sum += x * av
+                w_sum += av
+    peak_x = int(round(wx_sum / max(1.0, w_sum))) if w_sum > 0 else out_w // 2
+    peak_sky_row = max(0, min(min_any_y, peak_y) - 7)
+
+    stats = {
+        "peak_x": peak_x,
+        "peak_y": peak_y,
+        "peak_sky_row": peak_sky_row,
+        "min_any_y": min_any_y,
+        "solid_pixels": solid_cnt,
+        "raw_green_pixels": raw_green_cnt,
+        "cc_1024": cc_1024,
+        "cc_1024_aa": cc_1024_aa,
+        "cc_720": cc_720,
+    }
+    return peak_rgb, peak_alpha, stats
+
+
+# ==================== 1024px 绿幕抠像 + 8 邻域去孤立点 ====================
 def _chroma_key_green(src_rgb: bytearray, sw: int, sh: int, low_ex: int = 14, high_ex: int = 50) -> bytearray:
-    """
-    全分辨率色差绿幕抠像：
-    - 橘金/琥珀峰顶满足 R >= G，故 g_ex = G - max(R,B) <= 0，100% 无损保留；
-    - 1px 边缘安全收缩消除 JPEG 4:2:0 8x8 绿幕块振铃；
-    - 剔除 3x3 孤立噪点。
-    """
     n_pix = sw * sh
     alpha_raw = bytearray(n_pix)
     inv_span = 1.0 / float(high_ex - low_ex)
@@ -440,7 +761,6 @@ def _chroma_key_green(src_rgb: bytearray, sw: int, sh: int, low_ex: int = 14, hi
             t = (high_ex - g_ex) * inv_span
             alpha_raw[i] = int((t * t * (3.0 - 2.0 * t)) * 255.0 + 0.5)
 
-    # 1px 边缘安全收缩
     alpha_clean = bytearray(alpha_raw)
     for y in range(1, sh - 1):
         row = y * sw
@@ -461,7 +781,6 @@ def _chroma_key_green(src_rgb: bytearray, sw: int, sh: int, low_ex: int = 14, hi
                     a_new = int(a_c * 0.35 + a_min * 0.65)
                     alpha_clean[row + x] = 0 if a_new < 22 else a_new
 
-    # 剔除 3x3 孤立悬浮噪点
     alpha_out = bytearray(alpha_clean)
     for y in range(1, sh - 1):
         row = y * sw
@@ -477,193 +796,14 @@ def _chroma_key_green(src_rgb: bytearray, sw: int, sh: int, low_ex: int = 14, hi
             if n_sum < 40:
                 alpha_out[row + x] = 0
 
-    # 最外 2px 左右与顶边若只是微弱残留也清零
     for x in range(sw):
         if alpha_out[x] < 128:
             alpha_out[x] = 0
     return alpha_out
 
 
-# ==================== 段 1 & 2: 独立微缩珠峰孤峰 (720x720 RGB565-BE + Alpha8) ====================
-def build_miniature_peak_v4(
-    src_rgb: bytearray,
-    sw: int,
-    sh: int,
-    out_w: int = PEAK_W,
-    out_h: int = PEAK_H,
-) -> tuple[bytearray, bytearray, dict]:
-    """
-    1024px 全分辨率绿幕抠像 + 严格 0 绿溢 Despill + 保留炽热橘金峰顶与冷冽冰蓝雪岩 +
-    Premultiplied Alpha 下采样至 720x720，并从 peak_alpha 实测峰尖 (peak_x, peak_y) 与安全行 peak_sky_row。
-    """
-    alpha_clean = _chroma_key_green(src_rgb, sw, sh, low_ex=14, high_ex=50)
-    rgba = bytearray(sw * sh * 4)
-
-    for y in range(sh):
-        row = y * sw
-        for x in range(sw):
-            idx = row + x
-            a = alpha_clean[idx]
-            if a == 0:
-                continue
-            i3 = idx * 3
-            r = src_rgb[i3]
-            g = src_rgb[i3 + 1]
-            b = src_rgb[i3 + 2]
-
-            # 1) 严格 0 绿溢 Despill（橘金/琥珀亮黄满足 R >= G，完全无损保留！）
-            rb_max = r if r >= b else b
-            spill = g - rb_max
-            if spill > 0:
-                g = rb_max
-                if spill > 6:
-                    rb_avg = (r + b) >> 1
-                    g = int(g * 0.45 + rb_avg * 0.55)
-
-            # 1.5) V4.5 电影三色调统一（午夜钴蓝阴影 + 清澈冰蓝白雪坡 + 炽热熔岩橘红金峰顶）
-            vy = y / float(sh)
-            lum = (0.30 * r + 0.59 * g + 0.11 * b) / 255.0
-            warm_score = _smoothstep(14.0, 52.0, float(r - b)) * _smoothstep(0.56, 0.24, vy)
-            cold_score = (1.0 - warm_score) * _smoothstep(0.22, 0.42, vy)
-
-            rf = float(r)
-            gf = float(g)
-            bf = float(b)
-
-            if warm_score > 0.001:
-                # 峰顶炽热橘红金/琥珀高光（偏熔岩暖橙金而非枯黄）
-                w_glow = warm_score * _smoothstep(0.18, 0.80, lum)
-                wr = _clamp(rf * 1.22 + 36.0 * w_glow, 0.0, 255.0)
-                wg = _clamp(gf * 0.84 + 2.0 * w_glow, 0.0, 255.0)
-                wb = _clamp(bf * 0.46 - 14.0 * w_glow, 0.0, 255.0)
-                rf = _mix(rf, wr, warm_score)
-                gf = _mix(gf, wg, warm_score)
-                bf = _mix(bf, wb, warm_score)
-
-            if cold_score > 0.001:
-                # 压实暗部至午夜钴蓝阴影 (#05102B 体系)，自然融进暗箱背板消除白纸抠图感
-                c_sig = (lum - 0.44) * 1.48 + 0.40
-                c_gain = _clamp(c_sig, 0.04, 1.15) / max(0.06, lum)
-                snow_hi = _smoothstep(0.42, 0.85, lum)
-                cr = rf * c_gain * _mix(0.52, 0.82, snow_hi)
-                cg = gf * c_gain * _mix(0.76, 0.98, snow_hi)
-                cb = bf * c_gain * _mix(1.24, 1.18, snow_hi) + _mix(18.0, 22.0, snow_hi)
-                # 极深岩脊进一步压向深邃钴蓝暗影
-                shadow_w = 1.0 - _smoothstep(0.06, 0.38, lum)
-                cr = _mix(cr, 5.0, shadow_w * 0.55)
-                cg = _mix(cg, 16.0, shadow_w * 0.50)
-                cb = _mix(cb, 46.0, shadow_w * 0.45)
-                rf = _mix(rf, _clamp(cr, 0.0, 255.0), cold_score)
-                gf = _mix(gf, _clamp(cg, 0.0, 255.0), cold_score)
-                bf = _mix(bf, _clamp(cb, 0.0, 255.0), cold_score)
-
-            r = int(_clamp(rf, 0.0, 255.0) + 0.5)
-            g = int(_clamp(gf, 0.0, 255.0) + 0.5)
-            b = int(_clamp(bf, 0.0, 255.0) + 0.5)
-
-            # 2) 半透明山脊边自然溶入暗箱午夜钴蓝 (#05102B)，杜绝亮白/灰毛边
-            if a < 240:
-                et = a / 240.0
-                if r > b + 20:
-                    r = int(r * et + r * 0.88 * (1.0 - et))
-                    g = int(g * et + g * 0.68 * (1.0 - et))
-                    b = int(b * et + b * 0.42 * (1.0 - et))
-                else:
-                    r = int(r * et + 6.0 * (1.0 - et))
-                    g = int(g * et + 18.0 * (1.0 - et))
-                    b = int(b * et + 46.0 * (1.0 - et))
-
-            gl = r if r >= b else b
-            if g > gl:
-                g = gl
-
-            i4 = idx * 4
-            rgba[i4] = 255 if r > 255 else (0 if r < 0 else r)
-            rgba[i4 + 1] = 255 if g > 255 else (0 if g < 0 else g)
-            rgba[i4 + 2] = 255 if b > 255 else (0 if b < 0 else b)
-            rgba[i4 + 3] = a
-
-    peak_720 = resize_rgba_premul_area(rgba, sw, sh, out_w, out_h, despill=True)
-    peak_rgb = bytearray(out_w * out_h * 3)
-    peak_alpha = bytearray(out_w * out_h)
-
-    solid_cnt = 0
-    spill_cnt = 0
-    for i in range(out_w * out_h):
-        i4 = i * 4
-        a = peak_720[i4 + 3]
-        peak_alpha[i] = a
-        if a > 0:
-            solid_cnt += 1
-            r, g, b = peak_720[i4], peak_720[i4 + 1], peak_720[i4 + 2]
-            if g > (r if r >= b else b):
-                spill_cnt += 1
-            i3 = i * 3
-            peak_rgb[i3] = r
-            peak_rgb[i3 + 1] = g
-            peak_rgb[i3 + 2] = b
-
-    # 从 peak_alpha 实测主峰最顶端精确坐标 (peak_x, peak_y) 与纯透明安全行 peak_sky_row
-    min_any_y = out_h
-    peak_y = out_h
-    for y in range(out_h):
-        row = y * out_w
-        nz = 0
-        strong = 0
-        for x in range(out_w):
-            av = peak_alpha[row + x]
-            if av > 0:
-                nz += 1
-                if av >= 32:
-                    strong += 1
-        if nz > 0 and min_any_y == out_h:
-            min_any_y = y
-        if strong >= 2 and peak_y == out_h:
-            peak_y = y
-            break
-    if peak_y >= out_h:
-        peak_y = int(out_h * 0.25)
-    if min_any_y >= out_h:
-        min_any_y = peak_y
-
-    # 在峰尖 2 行内计算 X 加权质心
-    wx_sum = 0.0
-    w_sum = 0.0
-    for y in range(peak_y, min(out_h, peak_y + 3)):
-        row = y * out_w
-        for x in range(out_w):
-            av = peak_alpha[row + x]
-            if av >= 24:
-                wx_sum += x * av
-                w_sum += av
-    peak_x = int(round(wx_sum / max(1.0, w_sum))) if w_sum > 0 else out_w // 2
-    peak_sky_row = max(0, min(min_any_y, peak_y) - 7)
-
-    # 统计横向宽度占比（供检视）
-    min_x, max_x = out_w, 0
-    for y in range(out_h):
-        row = y * out_w
-        for x in range(out_w):
-            if peak_alpha[row + x] >= 32:
-                if x < min_x:
-                    min_x = x
-                if x > max_x:
-                    max_x = x
-
-    stats = {
-        "peak_x": peak_x,
-        "peak_y": peak_y,
-        "peak_sky_row": peak_sky_row,
-        "min_any_y": min_any_y,
-        "width_ratio": (max_x - min_x + 1) / float(out_w) if max_x >= min_x else 0.0,
-        "solid_pixels": solid_cnt,
-        "spill_pixels": spill_cnt,
-    }
-    return peak_rgb, peak_alpha, stats
-
-
-# ==================== 段 3 & 4: 极低矮球底暗蓝雪麓底座 (460x160, fg_y_offset=300) ====================
-def build_base_ridge_v4(
+# ==================== 段 3 & 4: 自然冷岩雪麓底座 (460x160, fg_y_offset=300) ====================
+def build_base_ridge_natural_v46(
     src_rgb: bytearray,
     sw: int,
     sh: int,
@@ -672,19 +812,18 @@ def build_base_ridge_v4(
     out_h: int = FG_H,
 ) -> tuple[bytearray, bytearray, dict]:
     """
-    1024px 全分辨率绿幕抠像 + 严格 0 绿溢 + 冷暗深蓝雪调 + 底部 18% 柔和沉黑，
-    Premultiplied Alpha 下采样至 460x460 后确保非零顶行 >= y_offset(300)，若略高则自动等比下压对齐。
+    方案 A 低矮雪麓底座（对齐 preview_v46_compare.py::build_base_ridge_natural）：
+    - 1024px 全分辨率绿幕抠像 + 严格 0 绿溢；
+    - 贴合哈苏珠峰的自然冷岩雪调 (0.62 / 0.67 / 0.78)；
+    - 底部 18% 柔和沉黑融入球底暗影；
+    - Premultiplied Alpha 下采样至 460x460 后裁剪有效下半区 460x160 (fg_y_offset=300)。
     """
     alpha_clean = _chroma_key_green(src_rgb, sw, sh, low_ex=14, high_ex=50)
     rgba = bytearray(sw * sh * 4)
 
     for y in range(sh):
         vy = y / float(sh)
-        # 底部 18% 柔和沉入暗黑，无缝融合球底玻璃唇边与外框
         bot_shade = 1.0 - 0.72 * _smoothstep(0.82, 1.00, vy)
-        r_gain = 0.68 * bot_shade
-        g_gain = 0.76 * bot_shade
-        b_gain = 0.92 * bot_shade
         row = y * sw
         for x in range(sw):
             idx = row + x
@@ -697,40 +836,24 @@ def build_base_ridge_v4(
             b = src_rgb[i3 + 2]
 
             rb_max = r if r >= b else b
-            spill = g - rb_max
-            if spill > 0:
+            if g > rb_max:
                 g = rb_max
-                if spill > 6:
-                    rb_avg = (r + b) >> 1
-                    g = int(g * 0.45 + rb_avg * 0.55)
 
-            if a < 240:
-                et = a / 240.0
-                r = int(r * et + 10.0 * (1.0 - et))
-                g = int(g * et + 18.0 * (1.0 - et))
-                b = int(b * et + 38.0 * (1.0 - et))
-
-            # 冷暗深蓝雪麓调色：压暗暗部岩体至深靛黑、保留清冽冰蓝雪脊微光
-            lum = (0.30 * r + 0.59 * g + 0.11 * b) / 255.0
-            c_sig = (lum - 0.44) * 1.28 + 0.36
-            c_mul = _clamp(c_sig, 0.05, 1.05) / max(0.08, lum)
-            ice_hi = _smoothstep(0.36, 0.86, lum) * bot_shade
-            rf = _clamp(r * r_gain * c_mul * 0.82 + ice_hi * 4.0, 0.0, 255.0)
-            gf = _clamp(g * g_gain * c_mul * 0.94 + ice_hi * 12.0, 0.0, 255.0)
-            bf = _clamp(b * b_gain * c_mul * 1.12 + ice_hi * 24.0 + 4.0 * bot_shade, 0.0, 255.0)
+            rf = r * 0.62 * bot_shade
+            gf = g * 0.67 * bot_shade
+            bf = b * 0.78 * bot_shade
             gl = rf if rf >= bf else bf
             if gf > gl:
                 gf = gl
 
             i4 = idx * 4
-            rgba[i4] = int(rf + 0.5)
-            rgba[i4 + 1] = int(gf + 0.5)
-            rgba[i4 + 2] = int(bf + 0.5)
+            rgba[i4] = int(_clamp(rf, 0.0, 255.0) + 0.5)
+            rgba[i4 + 1] = int(_clamp(gf, 0.0, 255.0) + 0.5)
+            rgba[i4 + 2] = int(_clamp(bf, 0.0, 255.0) + 0.5)
             rgba[i4 + 3] = a
 
     fg_460 = resize_rgba_premul_area(rgba, sw, sh, full_sz, full_sz, despill=True)
 
-    # 实测非零顶行
     raw_top_y = full_sz
     for y in range(full_sz):
         row = y * full_sz * 4
@@ -738,7 +861,6 @@ def build_base_ridge_v4(
             raw_top_y = y
             break
 
-    # 若原画底座略高 (raw_top_y < y_offset)，自动等比垂直压缩并锚定底边至 [y_offset+4 .. full_sz-1]
     aligned = False
     if raw_top_y < y_offset:
         aligned = True
@@ -759,7 +881,6 @@ def build_base_ridge_v4(
     if aligned_top_y < y_offset:
         raise RuntimeError(f"球底雪麓非零顶行 {aligned_top_y} 仍小于 fg_y_offset={y_offset}")
 
-    # 裁剪下半区 460x160 (y=y_offset..y_offset+out_h-1)
     fg_rgb = bytearray(full_sz * out_h * 3)
     fg_alpha = bytearray(full_sz * out_h)
     solid_cnt = 0
@@ -768,18 +889,13 @@ def build_base_ridge_v4(
         src_row = (y + y_offset) * full_sz * 4
         dst_r3 = y * full_sz * 3
         dst_r1 = y * full_sz
-        # 确保最底 18% 在最终输出中也丝滑沉黑（即使经过垂直重采样）
-        vy_out = y / float(out_h)
-        bot_extra = 1.0 - 0.35 * _smoothstep(0.82, 1.00, vy_out)
         for x in range(full_sz):
             si = src_row + x * 4
             a = fg_460[si + 3]
             fg_alpha[dst_r1 + x] = a
             if a > 0:
                 solid_cnt += 1
-                r = int(fg_460[si] * bot_extra + 0.5)
-                g = int(fg_460[si + 1] * bot_extra + 0.5)
-                b = int(fg_460[si + 2] * bot_extra + 0.5)
+                r, g, b = fg_460[si], fg_460[si + 1], fg_460[si + 2]
                 gl = r if r >= b else b
                 if g > gl:
                     g = gl
@@ -800,8 +916,8 @@ def build_base_ridge_v4(
     return fg_rgb, fg_alpha, stats
 
 
-# ==================== 段 5 & 6: 缠绕山腰的蓬松暖粉白软云 (512x220) ====================
-def build_warm_clouds_v4(
+# ==================== 段 5 & 6: V3 同源实拍暖白积云 (512x220, cloud_y_offset=144) ====================
+def build_v3_real_clouds_v46(
     src_rgb: bytearray,
     sw: int,
     sh: int,
@@ -810,127 +926,101 @@ def build_warm_clouds_v4(
     blend_w: int = 160,
 ) -> tuple[bytearray, bytearray, float, tuple[int, int]]:
     """
-    将纯黑 #000000 背景暖粉白蓬松软云预处理为 512x220 横向 100% 无缝循环云带：
-    - 智能探测有效云带垂直范围（留 4% 安全余量，防截断饱满云顶）；
-    - 160px 超宽余弦交叉羽化横向无缝拼接；
-    - max(R, G, B) 提取丝滑 Alpha + 去黑底反乘，忠实保留暖玫瑰粉/桃白高光与冷紫蓝阴影。
+    方案 A 同源实拍高空积云（对齐 preview_v46_compare.py::build_v3_real_clouds_rgba）：
+    - 裁剪 y0=0.24..0.94，cloud_pad_top=42；
+    - 160px 余弦交叉羽化横向无缝拼接（接缝 Alpha 平均差 < 1.0/255）；
+    - 去黑底反乘 + 极克制日照暖金微光。
     """
-    # 智能探测有效云带上下界
-    y_min = sh
-    y_max = 0
-    for y in range(sh):
-        row = y * sw * 3
-        row_max = 0
-        for x in range(0, sw, 4):
-            i = row + x * 3
-            m = src_rgb[i]
-            if src_rgb[i + 1] > m:
-                m = src_rgb[i + 1]
-            if src_rgb[i + 2] > m:
-                m = src_rgb[i + 2]
-            if m > row_max:
-                row_max = m
-        if row_max > 18:
-            if y < y_min:
-                y_min = y
-            if y > y_max:
-                y_max = y
-
-    if y_max <= y_min + 64:
-        y0, y1 = int(sh * 0.22), int(sh * 0.94)
-    else:
-        pad_top = int(sh * 0.04)
-        pad_bot = int(sh * 0.04)
-        y0 = max(0, y_min - pad_top)
-        y1 = min(sh, y_max + pad_bot)
-
-    ch_crop = y1 - y0
+    y0 = int(sh * 0.24)
+    y1 = int(sh * 0.94)
     cropped = src_rgb[y0 * sw * 3:y1 * sw * 3]
-
-    # 将明亮蓬松云带映射至画布偏下 (y=58..219)，右侧饱满涌起、山脚洁净柔绕，彻底露出左侧冰蓝雪岩
     ext_w = out_w + blend_w
-    cloud_pad_top = 58
-    cloud_band_h = out_h - cloud_pad_top
-    scaled_band = resize_rgb_area(cropped, sw, ch_crop, ext_w, cloud_band_h)
+    cloud_pad_top = 42
+    band_h = out_h - cloud_pad_top
+    scaled_band = resize_rgb_area(cropped, sw, y1 - y0, ext_w, band_h)
     scaled = bytearray(ext_w * out_h * 3)
     scaled[cloud_pad_top * ext_w * 3:out_h * ext_w * 3] = scaled_band
 
-    seamless_rgb = bytearray(out_w * out_h * 3)
+    seamless = bytearray(out_w * out_h * 3)
     cos_lut = [0.5 - 0.5 * math.cos(math.pi * (x / float(blend_w))) for x in range(blend_w)]
     for y in range(out_h):
-        s_row = y * ext_w * 3
-        d_row = y * out_w * 3
+        sr = y * ext_w * 3
+        dr = y * out_w * 3
         for x in range(out_w):
-            di = d_row + x * 3
+            di = dr + x * 3
             if x < blend_w:
                 w1 = cos_lut[x]
                 w2 = 1.0 - w1
-                i1 = s_row + x * 3
-                i2 = s_row + (x + out_w) * 3
-                seamless_rgb[di] = int(scaled[i1] * w1 + scaled[i2] * w2 + 0.5)
-                seamless_rgb[di + 1] = int(scaled[i1 + 1] * w1 + scaled[i2 + 1] * w2 + 0.5)
-                seamless_rgb[di + 2] = int(scaled[i1 + 2] * w1 + scaled[i2 + 2] * w2 + 0.5)
+                i1 = sr + x * 3
+                i2 = sr + (x + out_w) * 3
+                seamless[di] = int(scaled[i1] * w1 + scaled[i2] * w2 + 0.5)
+                seamless[di + 1] = int(scaled[i1 + 1] * w1 + scaled[i2 + 1] * w2 + 0.5)
+                seamless[di + 2] = int(scaled[i1 + 2] * w1 + scaled[i2 + 2] * w2 + 0.5)
             else:
-                i1 = s_row + x * 3
-                seamless_rgb[di] = scaled[i1]
-                seamless_rgb[di + 1] = scaled[i1 + 1]
-                seamless_rgb[di + 2] = scaled[i1 + 2]
+                i1 = sr + x * 3
+                seamless[di:di + 3] = scaled[i1:i1 + 3]
 
-    # 严格以 out_w 为周期的非对称疏密包络（x≈316 右侧饱满涌起，x≈60 左侧轻透洁净）
-    asym_lut = [0.36 + 0.64 * (0.5 + 0.5 * math.cos(2.0 * math.pi * (x - 316.0) / float(out_w))) for x in range(out_w)]
-
+    # 严格以 out_w 为周期的非对称疏密包络（确保左右接缝 0 突变）
+    asym_lut = [0.62 + 0.38 * (0.5 + 0.5 * math.cos(2.0 * math.pi * (x - 320.0) / float(out_w))) for x in range(out_w)]
     cloud_rgb = bytearray(out_w * out_h * 3)
     cloud_alpha = bytearray(out_w * out_h)
     for y in range(out_h):
         vy = y / float(out_h)
-        v_fade = _smoothstep(0.24, 0.36, vy) * _smoothstep(1.0, 0.90, vy)
-        row3 = y * out_w * 3
-        row1 = y * out_w
+        v_fade = _smoothstep(0.18, 0.30, vy) * _smoothstep(1.0, 0.88, vy)
+        r3 = y * out_w * 3
+        r1 = y * out_w
         for x in range(out_w):
-            i3 = row3 + x * 3
-            r = seamless_rgb[i3] / 255.0
-            g = seamless_rgb[i3 + 1] / 255.0
-            b = seamless_rgb[i3 + 2] / 255.0
-
+            i3 = r3 + x * 3
+            r = seamless[i3] / 255.0
+            g = seamless[i3 + 1] / 255.0
+            b = seamless[i3 + 2] / 255.0
             c_max = max(r, g, b)
-            if c_max <= 0.032 or v_fade <= 0.001:
+            if c_max <= 0.028 or v_fade <= 0.001:
                 continue
-
-            # 提高核心饱满度、裁掉极暗灰烟尾，彻底杜绝山腰脏泥感
-            a_raw = _smoothstep(0.032, 0.72, c_max ** 0.78)
-            w_asym = _mix(asym_lut[x], 1.0, 0.42 * _smoothstep(0.68, 0.92, vy))
-            alpha = _clamp(a_raw * 0.94 * v_fade * w_asym, 0.0, 0.94)
-            if alpha < 0.010:
+            a_raw = _smoothstep(0.028, 0.78, c_max ** 0.82)
+            w_asym = _mix(asym_lut[x], 1.0, 0.35 * _smoothstep(0.62, 0.90, vy))
+            alpha = _clamp(a_raw * 0.88 * v_fade * w_asym, 0.0, 0.88)
+            if alpha < 0.008:
                 continue
-
-            # 去黑底反乘 + 提亮纯净晚霞粉白奶油云质感（绝不发灰发褐！）
-            denom = max(alpha, 0.22)
-            ur = _clamp((r / denom) * 1.12 + 0.10, 0.0, 1.0)
-            ug = _clamp((g / denom) * 1.08 + 0.06, 0.0, 1.0)
-            ub = _clamp((b / denom) * 1.10 + 0.09, 0.0, 1.0)
-
-            # 暗部拉向清透淡薰衣草蓝紫，高光点亮纯净暖玫瑰粉/桃白
-            lum_c = 0.30 * ur + 0.59 * ug + 0.11 * ub
-            cool_sh = 1.0 - _smoothstep(0.32, 0.78, lum_c)
-            ur = _mix(ur, max(ur, 0.78), cool_sh * 0.35)
-            ug = _mix(ug, max(ug, 0.76), cool_sh * 0.30)
-            ub = _mix(ub, max(ub, 0.92), cool_sh * 0.45)
-
-            pink_hi = _smoothstep(0.40, 0.92, c_max) * 0.26
-            ur = _clamp(ur + pink_hi * 0.28, 0.0, 1.0)
-            ug = _clamp(ug + pink_hi * 0.06, 0.0, 1.0)
-            ub = _clamp(ub + pink_hi * 0.14, 0.0, 1.0)
-
-            # 极薄云雾边缘向纯净粉白柔化，绝无灰黑烟边
-            thin_t = _smoothstep(0.34, 0.04, alpha)
-            ur = _mix(ur, 1.00, thin_t * 0.55)
-            ug = _mix(ug, 0.90, thin_t * 0.55)
-            ub = _mix(ub, 0.96, thin_t * 0.55)
-
+            denom = max(alpha, 0.20)
+            ur = _clamp((r / denom) * 1.06 + 0.04, 0.0, 1.0)
+            ug = _clamp((g / denom) * 1.04 + 0.03, 0.0, 1.0)
+            ub = _clamp((b / denom) * 1.04 + 0.04, 0.0, 1.0)
+            # 极克制日照暖金边缘光晕（与哈苏珠峰同源太阳）
+            top_warm = _smoothstep(0.62, 0.22, vy) * _smoothstep(0.45, 0.90, c_max) * 0.14
+            ur = _clamp(ur + top_warm * 0.28, 0.0, 1.0)
+            ug = _clamp(ug + top_warm * 0.10, 0.0, 1.0)
+            ub = _clamp(ub - top_warm * 0.08, 0.0, 1.0)
             cloud_rgb[i3] = int(ur * 255.0 + 0.5)
             cloud_rgb[i3 + 1] = int(ug * 255.0 + 0.5)
             cloud_rgb[i3 + 2] = int(ub * 255.0 + 0.5)
-            cloud_alpha[row1 + x] = int(alpha * 255.0 + 0.5)
+            cloud_alpha[r1 + x] = int(alpha * 255.0 + 0.5)
+
+    # 接缝两侧极轻柔 12px 循环平滑，确保左右接缝 Alpha 平均差 < 1.0/255 且肉眼零缝痕
+    alpha_sm = bytearray(cloud_alpha)
+    rgb_sm = bytearray(cloud_rgb)
+    for y in range(out_h):
+        r1 = y * out_w
+        r3 = y * out_w * 3
+        for dx in range(-6, 6):
+            x = dx % out_w
+            w_s = 1.0 - abs(dx + 0.5) / 6.0  # 中心接缝权重 0.92，向外平滑降至 0.08
+            xl = (x - 1) % out_w
+            xr = (x + 1) % out_w
+            a_avg = (cloud_alpha[r1 + xl] + cloud_alpha[r1 + x] * 2 + cloud_alpha[r1 + xr]) * 0.25
+            alpha_sm[r1 + x] = int(cloud_alpha[r1 + x] * (1.0 - w_s) + a_avg * w_s + 0.5)
+            for c in range(3):
+                v_avg = (cloud_rgb[r3 + xl * 3 + c] + cloud_rgb[r3 + x * 3 + c] * 2 + cloud_rgb[r3 + xr * 3 + c]) * 0.25
+                rgb_sm[r3 + x * 3 + c] = int(cloud_rgb[r3 + x * 3 + c] * (1.0 - w_s) + v_avg * w_s + 0.5)
+    cloud_alpha = alpha_sm
+    cloud_rgb = rgb_sm
+
+    # 二次极微 2px 端点收口确保严格无缝
+    for y in range(out_h):
+        r1 = y * out_w
+        a_edge = (cloud_alpha[r1] + cloud_alpha[r1 + out_w - 1]) >> 1
+        cloud_alpha[r1] = a_edge
+        cloud_alpha[r1 + out_w - 1] = a_edge
 
     seam_diff = sum(abs(cloud_alpha[y * out_w] - cloud_alpha[y * out_w + out_w - 1]) for y in range(out_h)) / float(out_h)
     return cloud_rgb, cloud_alpha, seam_diff, (y0, y1)
@@ -951,9 +1041,6 @@ def pack_assets_bin_v4(
     cloud_y_offset: int,
     peak_sky_row: int,
 ) -> dict:
-    """
-    严格按 64 字节小端 EVST v4 协议打包 6 段连续数据，写盘后完整回读逐字段核验。
-    """
     assert len(peak_be) == PEAK_W * PEAK_H * 2
     assert len(peak_alpha) == PEAK_W * PEAK_H
     assert len(fg_be) == FG_W * FG_H * 2
@@ -1002,7 +1089,6 @@ def pack_assets_bin_v4(
         f.write(header)
         f.write(payload)
 
-    # 全量回读校验
     with open(out_path, "rb") as f:
         blob = f.read()
     fields = struct.unpack(fmt, blob[:HEADER_SIZE])
@@ -1024,7 +1110,6 @@ def pack_assets_bin_v4(
     assert r_crc == calc_crc
     assert r_res == b"\x00" * 24
 
-    # 回读 6 段并二次校验 0 绿溢
     off = HEADER_SIZE
     rb_peak_be = blob[off:off + PEAK_W * PEAK_H * 2]; off += PEAK_W * PEAK_H * 2
     rb_peak_a = blob[off:off + PEAK_W * PEAK_H]; off += PEAK_W * PEAK_H
@@ -1053,7 +1138,7 @@ def pack_assets_bin_v4(
     }
 
 
-# ==================== V4 球内微缩珠峰 四宫格预览渲染 ====================
+# ==================== V4.6 钢琴黑球腔 + z=0.38 偏心亮白云 + 9px 纯 Alpha 羽化 四宫格预览 ====================
 def _sample_plane_bilinear(
     rgb: bytearray,
     alpha: bytearray,
@@ -1100,60 +1185,12 @@ def _sample_plane_bilinear(
     )
 
 
-def _solve_ring_t(dx: float, dy: float, r_a: float, cx_a: float, cy_a: float, r_b: float, cx_b: float, cy_b: float) -> float:
-    dcx = cx_b - cx_a
-    dcy = cy_b - cy_a
-    dr = r_b - r_a
-    px = dx - cx_a
-    py = dy - cy_a
-    a = dcx * dcx + dcy * dcy - dr * dr
-    b = -2.0 * (px * dcx + py * dcy + r_a * dr)
-    c = px * px + py * py - r_a * r_a
-    if abs(a) < 1e-6:
-        return _clamp(-c / b if abs(b) > 1e-6 else 0.5, 0.0, 1.0)
-    disc = b * b - 4.0 * a * c
-    if disc < 0.0:
-        return 0.5
-    sd = math.sqrt(disc)
-    t1 = (-b - sd) / (2.0 * a)
-    t2 = (-b + sd) / (2.0 * a)
-    if -0.01 <= t1 <= 1.01:
-        return _clamp(t1, 0.0, 1.0)
-    if -0.01 <= t2 <= 1.01:
-        return _clamp(t2, 0.0, 1.0)
-    return _clamp(t1 if abs(t1 - 0.5) < abs(t2 - 0.5) else t2, 0.0, 1.0)
-
-
-def _shade_midnight_backdrop(dx: float, dy: float, dist_b: float, r_back: float, dith: float) -> tuple[float, float, float]:
-    """参考图同款午夜藏蓝球腔背板：中心偏上 #0D2558 向外柔和过渡至 #040E2A。"""
-    u = dx / max(1.0, r_back)
-    v = (dy + r_back * 0.16) / max(1.0, r_back)
-    rad = _clamp(math.sqrt(u * u + v * v) / 1.15, 0.0, 1.0)
-    g = 1.0 - (rad * rad * (0.68 + 0.32 * rad))
-    rf = _mix(4.0, 13.0, g)
-    gf = _mix(14.0, 37.0, g)
-    bf = _mix(42.0, 88.0, g)
-    # 靠近 R_BACK 边界 10px 轻微内壁投影 AO
-    if dist_b > r_back - 10.0:
-        ao_t = _clamp((dist_b - (r_back - 10.0)) / 10.0, 0.0, 1.0)
-        ao = 1.0 - 0.38 * (ao_t * ao_t)
-        rf *= ao
-        gf *= ao
-        bf *= ao
-    return rf + dith * 0.8, gf + dith * 0.8, bf + dith * 1.1
-
-
-def _shade_sphere_wall(ux: float, uy: float, t: float, dith: float) -> tuple[float, float, float]:
-    """光滑半透暗色亚克力/深灰蓝玻璃内腔壁（基底 #0A0F1A，顶部最高约 #2A3B54）。"""
-    top_light = max(0.0, 0.52 - 0.52 * uy) ** 1.35
-    side_guide = math.exp(-((abs(ux) - 0.84) / 0.22) ** 2) * 0.20
-    # 靠近内底圆 t->1 柔和收暗 AO，外口附近保持光滑过渡
-    depth_atten = 1.0 - 0.48 * _smoothstep(0.55, 1.0, t)
-    lip_soft = math.exp(-((t - 0.08) / 0.10) ** 2) * (0.30 + 0.70 * top_light)
-    rf = (10.0 + 32.0 * (top_light * 0.88 + side_guide * 0.75) + 9.0 * lip_soft) * depth_atten
-    gf = (15.0 + 44.0 * (top_light * 0.90 + side_guide * 0.80) + 12.0 * lip_soft) * depth_atten
-    bf = (26.0 + 58.0 * (top_light * 0.92 + side_guide * 0.92) + 18.0 * lip_soft) * depth_atten
-    return _clamp(rf + dith, 4.0, 62.0), _clamp(gf + dith, 7.0, 76.0), _clamp(bf + dith, 12.0, 98.0)
+def _quantize_rgb565_bayer(r8: float, g8: float, b8: float, x: int, y: int) -> tuple[int, int, int]:
+    tb = (BAYER_16[y & 3][x & 3] + 0.5) * 0.0625
+    r5 = int(_clamp(math.floor(r8 * (31.0 / 255.0) + tb), 0.0, 31.0))
+    g6 = int(_clamp(math.floor(g8 * (63.0 / 255.0) + tb), 0.0, 63.0))
+    b5 = int(_clamp(math.floor(b8 * (31.0 / 255.0) + tb), 0.0, 31.0))
+    return (r5 * 255) // 31, (g6 * 255) // 63, (b5 * 255) // 31
 
 
 def render_v4_sphere_viewport(
@@ -1176,27 +1213,35 @@ def render_v4_sphere_viewport(
     show_hud: bool = False,
 ) -> bytearray:
     """
-    1:1 真实 360x360 V4 球内微缩珠峰预览渲染（直接基于打包后的 EVST v4 RGB565-BE + Alpha8 还原数据）。
+    1:1 真实 360x360 V4.6 方案 A 预览渲染（对齐 C/WASM 渲染器）：
+    - 钢琴黑/深海曜石光滑球腔内壁 + 午夜钴蓝背板 + 1.5px 内底折角
+    - z=0.52 哈苏日照金山孤峰越过 R_BACK=152 遮挡内壁
+    - z=0.38 偏心亮白云，R_CLOUD_Z=167.5，9px 纯 Alpha 羽化（绝不压暗云体 RGB）
+    - z=0.25 极低矮自然冷岩雪麓底座
+    - 1.8px 蓝宝石级玻璃折光唇边 + 沉黑贴框（无顶弧灰雾）
     """
     W = H = 360
-    out = bytearray(W * H * 3)
     cx = cy = 179.5
     r_outer = 180.0
-    r_outer2 = r_outer * r_outer
     r_wall_out = 175.5
-    r_inner_clip = 174.5
-    r_cloud = 173.5
+    r_inner_clip = 174.8
+    cloud_feather_px = 9.0
 
     zt = zoom_t * zoom_t * (3.0 - 2.0 * zoom_t)
     roll_n = _clamp(roll_deg / 15.0, -1.0, 1.0)
     pitch_n = _clamp(pitch_deg / 15.0, -1.0, 1.0)
-    max_eye = 30.0 * (1.0 - 0.85 * zt)
+    max_eye = 21.5 * (1.0 - 0.85 * zt)
     eye_x = roll_n * max_eye
     eye_y = pitch_n * max_eye
 
-    r_back = 142.0 + 65.0 * zt
-    r_back2 = r_back * r_back
-    cbx, cby = -1.00 * eye_x, -1.00 * eye_y
+    r_back = 152.0 + 60.0 * zt
+    cbx, cby = cx - eye_x, cy - eye_y
+    light_cx, light_cy = cbx, cby - 0.24 * r_back
+
+    cl_z_mul = 0.38 + (0.14 - 0.38) * zt
+    r_cloud = 167.5 + 28.0 * zt
+    ccx = cx - cl_z_mul * eye_x
+    ccy = cy - cl_z_mul * eye_y
 
     use_zoom = zt > 0.5
     if use_zoom:
@@ -1207,133 +1252,154 @@ def render_v4_sphere_viewport(
     else:
         pk_img, pk_a, pk_sz = pk_480_rgb, pk_480_alpha, 480
         pk_cx = 240.0
-        # 让峰尖稳稳落在 y ≈ 90..98，底部稳落球底弧内
-        peak_y_480 = peak_y_720 * (480.0 / 720.0)
-        target_screen_peak_y = 92.0
-        pk_cy = peak_y_480 - (target_screen_peak_y - cy)
+        peak_tip_480_y = peak_y_720 * (480.0 / 720.0)
+        pk_cy = _clamp(peak_tip_480_y + (180.0 - 102.0), 180.0, 480.0 - 180.0)
         pk_eye_mul = 0.52
 
-    cloud_alpha_mul = 0.92 if not use_zoom else 0.26
+    cloud_alpha_mul = 1.00 if not use_zoom else 0.30
     fg_vis = 1.0 - _smoothstep(0.0, 0.72, zt)
-    fg_cx = FG_W * 0.50
-    fg_cy_full = FG_FULL_SZ * 0.50
+    cloud_y0 = float(cloud_y_offset) if not use_zoom else 244.0
 
+    out = bytearray(W * H * 3)
     for y in range(H):
         dy = y - cy
-        dy2 = dy * dy
-        brow = BAYER_4X4[y & 3]
         row_off = y * W * 3
         for x in range(W):
             dx = x - cx
-            d2 = dx * dx + dy2
-            if d2 > r_outer2:
-                out[row_off + x * 3] = 3
-                out[row_off + x * 3 + 1] = 5
-                out[row_off + x * 3 + 2] = 8
+            r_pix = math.sqrt(dx * dx + dy * dy)
+            if r_pix > r_outer:
+                out[row_off + x * 3:row_off + x * 3 + 3] = b"\x03\x05\x08"
                 continue
 
-            r_pix = math.sqrt(d2)
-            inv_rp = 1.0 / max(1.0, r_pix)
-            ux, uy = dx * inv_rp, dy * inv_rp
-            dith = brow[x & 3] * 1.10
-
-            dbx, dby = dx - cbx, dy - cby
-            db2 = dbx * dbx + dby * dby
-            in_back = db2 <= r_back2
-
-            # ---- Layer 0: 午夜藏蓝球腔背板  |  Layer 1: 连续光滑球腔内壁 ----
-            if in_back:
-                dist_b = math.sqrt(db2)
-                rf, gf, bf = _shade_midnight_backdrop(dbx, dby, dist_b, r_back, dith)
+            dxb, dyb = x - cbx, y - cby
+            r_back_d = math.sqrt(dxb * dxb + dyb * dyb)
+            if r_back_d <= r_back:
+                # Layer 0: 午夜钴蓝背板 + 10px 内壁投影 AO + 1.5px 内底折角
+                rl = math.sqrt((x - light_cx) ** 2 + (y - light_cy) ** 2)
+                g = 1.0 - _smoothstep(0.0, 168.0, rl)
+                rem = r_back - r_back_d
+                if not use_zoom and rem < 10.0:
+                    g *= 1.0 - 0.72 * ((10.0 - rem) / 10.0)
+                rf = 3.0 + 10.0 * g
+                gf = 10.0 + 27.0 * g
+                bf = 34.0 + 54.0 * g
+                if not use_zoom and rem < 1.5:
+                    ang = math.atan2(dyb, dxb)
+                    sa, ca = math.sin(ang), math.cos(ang)
+                    b_top = _clamp(0.56 - 0.44 * sa, 0.0, 1.0)
+                    b_side = math.exp(-(((abs(ca) - 0.94) / 0.34) ** 2)) * 0.36
+                    bev = _clamp(0.20 + 0.68 * (b_top ** 1.30) + b_side, 0.18, 1.0)
+                    ew = (1.5 - rem) / 1.5
+                    ba = (ew * ew) * bev * 0.25
+                    rf = _mix(rf, 76.0, ba)
+                    gf = _mix(gf, 118.0, ba)
+                    bf = _mix(bf, 172.0, ba)
             else:
-                t_wall = _solve_ring_t(dx, dy, r_wall_out, 0.0, 0.0, r_back, cbx, cby)
-                rf, gf, bf = _shade_sphere_wall(ux, uy, t_wall, dith)
+                # Layer 1: 钢琴黑/深海曜石光滑球腔内壁 + 1.5px 内底折角
+                ang = math.atan2(dyb, dxb)
+                ca, sa = math.cos(ang), math.sin(ang)
+                vx, vy = cx - cbx, cy - cby
+                udotv = ca * vx + sa * vy
+                disc = r_wall_out * r_wall_out - (vx * vx + vy * vy - udotv * udotv)
+                w_ring = max(1.5, udotv + math.sqrt(max(1.0, disc)) - r_back)
+                d_in = r_back_d - r_back
+                t = _clamp(d_in / w_ring, 0.0, 1.0)
+                t_back = 1.0 - t
+                top_raw = _clamp(0.50 - 0.50 * (sa * 0.94 + ca * 0.24), 0.0, 1.0)
+                side_guide = math.exp(-(((abs(ca) - 0.90) / 0.22) ** 2)) * 0.22
+                wl = _clamp((top_raw ** 1.55) * 0.85 + side_guide, 0.0, 1.0)
+                atten = (1.0 - 0.30 * (t_back ** 1.25)) * (1.0 - 0.40 * _smoothstep(0.72, 1.0, t_back))
+                lum_t = _clamp((0.095 + 0.895 * wl) * atten, 0.0, 1.0)
+                rf = 3.0 + 16.0 * lum_t
+                gf = 5.0 + 24.0 * lum_t
+                bf = 11.0 + 36.0 * lum_t
+                if not use_zoom and d_in < 1.5:
+                    b_top = _clamp(0.56 - 0.44 * sa, 0.0, 1.0)
+                    b_side = math.exp(-(((abs(ca) - 0.94) / 0.34) ** 2)) * 0.36
+                    bev = _clamp(0.20 + 0.68 * (b_top ** 1.30) + b_side, 0.18, 1.0)
+                    ew = (1.5 - d_in) / 1.5
+                    ba = (ew * ew) * bev * 0.28
+                    rf = _mix(rf, 86.0, ba)
+                    gf = _mix(gf, 126.0, ba)
+                    bf = _mix(bf, 178.0, ba)
 
-            # ---- 内底圆倒角高光线 (R_BACK ±1.5px) ----
-            if not use_zoom:
-                dist_b = math.sqrt(db2)
-                if abs(dist_b - r_back) < 1.8:
-                    top_f = max(0.0, 0.56 - 0.56 * uy) ** 1.15
-                    bev = math.exp(-((dist_b - r_back) / 0.85) ** 2) * (0.16 + 0.84 * top_f) * 0.58
-                    rf = _mix(rf, 48.0 + 44.0 * top_f, bev)
-                    gf = _mix(gf, 76.0 + 58.0 * top_f, bev)
-                    bf = _mix(bf, 128.0 + 70.0 * top_f, bev)
-
-            # ---- Layer 2: 独立抠像微缩珠峰孤峰 (z=0.52，遮挡在光滑球腔内壁前方！) ----
-            if r_pix <= r_inner_clip:
-                px = pk_cx + dx + eye_x * pk_eye_mul
-                py = pk_cy + dy + eye_y * pk_eye_mul
-                pr, pg, pb, pa = _sample_plane_bilinear(pk_img, pk_a, pk_sz, pk_sz, px, py, wrap_x=False)
+            # Layer 2: V3 哈苏实拍日照金山孤峰 (z=0.52)
+            if use_zoom or r_pix <= r_inner_clip:
+                pu = pk_cx + pk_eye_mul * eye_x + dx
+                pv = pk_cy + pk_eye_mul * eye_y + dy
+                pr, pg, pb, pa = _sample_plane_bilinear(pk_img, pk_a, pk_sz, pk_sz, pu, pv, False)
                 if pa > 0.004:
-                    rf = rf * (1.0 - pa) + pr * pa
-                    gf = gf * (1.0 - pa) + pg * pa
-                    bf = bf * (1.0 - pa) + pb * pa
+                    wall_ao = 1.0 if use_zoom else _mix(0.78, 1.0, _smoothstep(0.0, 10.0, r_inner_clip - r_pix))
+                    rf = _mix(rf, pr * wall_ao, pa)
+                    gf = _mix(gf, pg * wall_ao, pa)
+                    bf = _mix(bf, pb * wall_ao, pa)
 
-            # ---- Layer 3: 缠绕山腰的蓬松暖粉白流云 (z=0.38) ----
-            if r_pix <= r_cloud:
-                cl_y0 = float(cloud_y_offset) if not use_zoom else 246.0
-                cv = (y + eye_y * (0.38 if not use_zoom else 0.14)) - cl_y0
-                if 0.0 <= cv < CLOUD_H - 1.0:
-                    cu = (x + eye_x * (0.38 if not use_zoom else 0.14)) + cloud_u_px
-                    cr_s, cg_s, cb_s, ca_s = _sample_plane_bilinear(cloud_rgb, cloud_alpha, CLOUD_W, CLOUD_H, cu, cv, wrap_x=True)
-                    ca_eff = ca_s * cloud_alpha_mul
-                    if ca_eff > 0.004:
-                        if not use_zoom and r_pix > r_cloud - 18.0:
-                            c_wall = _clamp((r_cloud - r_pix) / 18.0, 0.0, 1.0)
-                            fade_w = c_wall * c_wall * (3.0 - 2.0 * c_wall)
-                            ca_eff *= fade_w
-                        rf = rf * (1.0 - ca_eff) + cr_s * ca_eff
-                        gf = gf * (1.0 - ca_eff) + cg_s * ca_eff
-                        bf = bf * (1.0 - ca_eff) + cb_s * ca_eff
+            # Layer 3: z=0.38 偏心亮白云 + 9px 纯 Alpha 羽化（绝不压暗 RGB！）
+            r_cl_d = math.sqrt((x - ccx) ** 2 + (y - ccy) ** 2)
+            if (use_zoom or r_pix <= r_inner_clip) and r_cl_d <= r_cloud:
+                cv = y + cl_z_mul * eye_y - cloud_y0
+                if 0.0 <= cv <= CLOUD_H - 1.0:
+                    cu = cloud_u_px + cl_z_mul * eye_x + x
+                    cr, cg, cb, ca_c = _sample_plane_bilinear(cloud_rgb, cloud_alpha, CLOUD_W, CLOUD_H, cu, cv, True)
+                    ca_c *= cloud_alpha_mul
+                    if ca_c > 0.004:
+                        dist_in = r_cloud - r_cl_d
+                        if not use_zoom and dist_in < cloud_feather_px:
+                            cw = _clamp((dist_in - 1.0) / (cloud_feather_px - 1.0), 0.0, 1.0)
+                            a_mul = cw * cw * (3.0 - 2.0 * cw)
+                            ca_c *= a_mul
+                        if ca_c > 0.004:
+                            rf = _mix(rf, cr, ca_c)
+                            gf = _mix(gf, cg, ca_c)
+                            bf = _mix(bf, cb, ca_c)
 
-            # ---- Layer 4: 极低矮球底暗蓝雪麓底座 (z=0.25) ----
+            # Layer 4: 极低矮球底自然冷岩雪麓底座 (z=0.25)
             if fg_vis > 0.01 and r_pix <= r_inner_clip:
-                fg_sx = fg_cx + dx + eye_x * 0.25
-                fg_sy = (fg_cy_full + dy + eye_y * 0.25) - float(fg_y_offset)
-                if 0.0 <= fg_sy < FG_H - 1.0:
-                    fr, fg_c, fb, fa = _sample_plane_bilinear(fg_rgb, fg_alpha, FG_W, FG_H, fg_sx, fg_sy, wrap_x=False)
+                fu = 230.0 + 0.25 * eye_x + dx
+                fv = (230.0 - float(fg_y_offset)) + 0.25 * eye_y + dy
+                if 0.0 <= fv <= FG_H - 1.0:
+                    fr, fg, fb, fa = _sample_plane_bilinear(fg_rgb, fg_alpha, FG_W, FG_H, fu, fv, False)
                     fa *= fg_vis
                     if fa > 0.004:
-                        rf = rf * (1.0 - fa) + fr * fa
-                        gf = gf * (1.0 - fa) + fg_c * fa
-                        bf = bf * (1.0 - fa) + fb * fa
+                        rf = _mix(rf, fr, fa)
+                        gf = _mix(gf, fg, fa)
+                        bf = _mix(bf, fb, fa)
 
-            # ---- Layer 5: 球面玻璃外唇边 (R in [173.0, 179.0]) + 顶弧新月微反光 ----
-            if not use_zoom:
-                # 顶弧极克制球面新月反光 (最高 ~11% 透明度)
-                if 14 <= y <= 68 and abs(dx + 10.0) < 110.0:
-                    gl_r = math.sqrt((dx + 10.0) ** 2 + (dy + 12.0) ** 2)
-                    g_band = math.exp(-((gl_r - 154.0) / 8.5) ** 2)
-                    g_arc = math.exp(-((dx + 14.0) / 56.0) ** 2)
-                    ga = g_band * g_arc * 0.12
-                    if ga > 0.004:
-                        rf = _mix(rf, 215.0, ga)
-                        gf = _mix(gf, 232.0, ga)
-                        bf = _mix(bf, 255.0, ga)
+            # Layer 5: 蓝宝石级 1.8px 锐利清透玻璃折光唇边 + 沉黑贴框（无顶弧灰雾！）
+            if not use_zoom and r_pix >= 174.4:
+                ang = math.atan2(dy, dx)
+                sa, ca = math.sin(ang), math.cos(ang)
+                d_lip = (r_pix - 176.2) / 1.05
+                lip_env = math.exp(-(d_lip * d_lip)) * _smoothstep(174.4, 175.3, r_pix) * (1.0 - _smoothstep(177.1, 177.8, r_pix))
+                if lip_env > 0.001:
+                    lip_nw = _clamp(0.54 - 0.46 * (sa * 0.88 + ca * 0.44), 0.0, 1.0)
+                    lip_side = math.exp(-(((abs(ca) - 0.92) / 0.24) ** 2)) * 0.22
+                    lip_dir = _clamp(0.18 + 0.82 * (lip_nw ** 1.65) + lip_side, 0.16, 1.0)
+                    hl = lip_nw ** 1.60
+                    lr = 68.0 + 130.0 * hl
+                    lg = 96.0 + 126.0 * hl
+                    lb = 132.0 + 116.0 * hl
+                    la = lip_env * (20.0 / 32.0) * lip_dir
+                    rf = _mix(rf, lr, la)
+                    gf = _mix(gf, lg, la)
+                    bf = _mix(bf, lb, la)
+                if r_pix >= 177.8:
+                    k = 1.0 - _smoothstep(177.8, 179.6, r_pix)
+                    rf = _mix(3.0, rf, k)
+                    gf = _mix(5.0, gf, k)
+                    bf = _mix(8.0, bf, k)
+            elif use_zoom and r_pix >= 177.8:
+                k = 1.0 - _smoothstep(177.8, 179.6, r_pix)
+                rf = _mix(3.0, rf, k)
+                gf = _mix(5.0, gf, k)
+                bf = _mix(8.0, bf, k)
 
-                # 细腻玻璃厚壁折光唇边
-                if 173.0 <= r_pix <= 177.5:
-                    lt = 1.0 - abs(r_pix - 175.3) / 2.2
-                    lt = max(0.0, lt) ** 1.3
-                    top_l = max(0.0, 0.56 - 0.56 * uy) ** 1.25
-                    la = lt * (0.14 + 0.56 * top_l)
-                    rf = _mix(rf, 36.0 + 135.0 * top_l, la)
-                    gf = _mix(gf, 52.0 + 145.0 * top_l, la)
-                    bf = _mix(bf, 78.0 + 150.0 * top_l, la)
+            rq, gq, bq = _quantize_rgb565_bayer(rf, gf, bf, x, y)
+            out[row_off + x * 3] = rq
+            out[row_off + x * 3 + 1] = gq
+            out[row_off + x * 3 + 2] = bq
 
-            # 最外缘 R in [177.5, 180.0] 抗锯齿沉入 #030508
-            if r_pix > 177.2:
-                et = _clamp((r_pix - 177.2) / 2.8, 0.0, 1.0)
-                ef = 1.0 - et * et * (3.0 - 2.0 * et)
-                rf = rf * ef + 3.0 * (1.0 - ef)
-                gf = gf * ef + 5.0 * (1.0 - ef)
-                bf = bf * ef + 8.0 * (1.0 - ef)
-
-            out[row_off + x * 3] = 255 if rf > 255.0 else (0 if rf < 0.0 else int(rf + 0.5))
-            out[row_off + x * 3 + 1] = 255 if gf > 255.0 else (0 if gf < 0.0 else int(gf + 0.5))
-            out[row_off + x * 3 + 2] = 255 if bf > 255.0 else (0 if bf < 0.0 else int(bf + 0.5))
-
-    # ---- 推镜山顶模式：适配午夜蓝高空的毛玻璃 Open-Meteo 气象卡片 ----
+    # 推镜山顶模式：适配午夜钴蓝高空的毛玻璃 Open-Meteo 气象卡片
     if show_hud:
         for y in range(44, 179):
             for x in range(62, 299):
@@ -1427,57 +1493,58 @@ def main():
     t0 = time.time()
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     assets_dir = os.path.join(repo_root, "assets")
-    src_v4_dir = os.path.join(assets_dir, "src_v4")
 
-    parser = argparse.ArgumentParser(description="ESP-VoCat V4 (EVST v4) 球内微缩珠峰 视觉资产离线打包与预览工具")
-    parser.add_argument("--src-dir", default=src_v4_dir, help="3 张 V4 原画目录")
+    parser = argparse.ArgumentParser(description="ESP-VoCat V4.6 方案 A (EVST v4) 离线打包与预览工具")
+    parser.add_argument("--peak-src", default=os.path.join(assets_dir, "src_v3", "v3_layer1_everest_peak.jpg"), help="主峰原画路径")
+    parser.add_argument("--cloud-src", default=os.path.join(assets_dir, "src_v3", "v3_layer2_clouds.jpg"), help="流云原画路径")
+    parser.add_argument("--ridge-src", default=os.path.join(assets_dir, "src_v4", "v4_layer3_base_ridge.jpg"), help="雪麓底座原画路径")
     parser.add_argument("--out-bin", default=os.path.join(assets_dir, "everest_assets.bin"), help="输出 EVST v4 二进制文件路径")
     parser.add_argument("--out-preview", default=os.path.join(assets_dir, "v4_sphere_diorama_preview.png"), help="输出四宫格预览图路径")
     parser.add_argument("--copy-preview", default="", help="可选：同步复制四宫格预览图到指定路径")
     args = parser.parse_args()
 
-    p_peak = os.path.join(args.src_dir, "v4_layer1_miniature_peak.jpg")
-    p_clouds = os.path.join(args.src_dir, "v4_layer2_warm_clouds.jpg")
-    p_ridge = os.path.join(args.src_dir, "v4_layer3_base_ridge.jpg")
-    for p in (p_peak, p_clouds, p_ridge):
+    for p in (args.peak_src, args.cloud_src, args.ridge_src):
         if not os.path.isfile(p):
             print(f"错误：找不到源原画 {p}", file=sys.stderr)
             sys.exit(1)
 
-    print(f"[1/6] 解码 3 张 V4 原画 (Pillow={HAS_PIL})...")
-    ew, eh, pk_1024 = load_image_rgb(p_peak)
-    cw, ch, cl_1024 = load_image_rgb(p_clouds)
-    fw, fh, fg_1024 = load_image_rgb(p_ridge)
+    print(f"[1/6] 解码 V4.6 方案 A 三张原画 (Pillow={HAS_PIL})...")
+    ew, eh, pk_1024 = load_image_rgb(args.peak_src)
+    cw, ch, cl_1024 = load_image_rgb(args.cloud_src)
+    fw, fh, fg_1024 = load_image_rgb(args.ridge_src)
     print(f"      peak={ew}x{eh}, clouds={cw}x{ch}, base_ridge={fw}x{fh}")
 
-    print("[2/6] 独立微缩孤峰 1024px 绿幕抠像 + 0 绿溢 + 720x720 RGB565-BE/Alpha8...")
-    pk_rgb, pk_alpha, pk_stats = build_miniature_peak_v4(pk_1024, ew, eh, PEAK_W, PEAK_H)
-    peak_be = encode_rgb565_be(
-        pk_rgb, PEAK_W, PEAK_H, dither_strength=0.75, alpha_mask=pk_alpha, enforce_no_green_spill=True
-    )
+    print("[2/6] V3 哈苏日照金山天际线抠像 + 8 邻域最大连通域去碎屑 + 720x720 Bayer RGB565-BE/Alpha8...")
+    pk_rgb, pk_alpha, pk_stats = build_v3_peak_v46(pk_1024, ew, eh, PEAK_W, PEAK_H)
+    peak_be = encode_rgb565_be(pk_rgb, PEAK_W, PEAK_H, alpha_mask=pk_alpha, enforce_no_green_spill=True)
     peak_x = pk_stats["peak_x"]
     peak_y = pk_stats["peak_y"]
     peak_sky_row = pk_stats["peak_sky_row"]
+    c1 = pk_stats["cc_1024"]
+    c2 = pk_stats["cc_1024_aa"]
+    c3 = pk_stats["cc_720"]
     print(
         f"      peak=({peak_x}, {peak_y}) [{peak_x/PEAK_W*100:.1f}%, {peak_y/PEAK_H*100:.1f}%], "
-        f"sky_row={peak_sky_row}, 宽度占比={pk_stats['width_ratio']*100:.1f}%, "
-        f"有效像素={pk_stats['solid_pixels']}, 浮点绿溢={pk_stats['spill_pixels']}"
+        f"sky_row={peak_sky_row}, 有效像素={pk_stats['solid_pixels']}, 原图微弱绿偏夹紧前={pk_stats['raw_green_pixels']}"
+    )
+    print(
+        f"      8邻域连通域过滤: 1024初筛[共{c1['total_components']}域, 主域={c1['largest_area']}px, 剔除{c1['removed_components']}域/{c1['removed_pixels']}px (其中<200px:{c1['removed_small_components']}域/{c1['removed_small_pixels']}px)] | "
+        f"1024AA后[剔除{c2['removed_components']}域/{c2['removed_pixels']}px] | "
+        f"720校验[剔除{c3['removed_components']}域/{c3['removed_pixels']}px]"
     )
 
-    print("[3/6] 极低矮球底暗蓝雪麓底座 1024px 绿幕抠像 + 0 绿溢 + 冷暗深蓝调 (460x160)...")
-    fg_rgb, fg_alpha, fg_stats = build_base_ridge_v4(fg_1024, fw, fh, FG_FULL_SZ, FG_Y_OFFSET, FG_H)
-    fg_be = encode_rgb565_be(
-        fg_rgb, FG_W, FG_H, dither_strength=0.60, alpha_mask=fg_alpha, enforce_no_green_spill=True
-    )
+    print("[3/6] V4 低矮球底雪麓绿幕抠像 + 0 绿溢 + 自然冷岩雪调 (460x160)...")
+    fg_rgb, fg_alpha, fg_stats = build_base_ridge_natural_v46(fg_1024, fw, fh, FG_FULL_SZ, FG_Y_OFFSET, FG_H)
+    fg_be = encode_rgb565_be(fg_rgb, FG_W, FG_H, alpha_mask=fg_alpha, enforce_no_green_spill=True)
     print(
         f"      fg={FG_W}x{FG_H}, fg_y_offset={FG_Y_OFFSET} "
         f"(原始顶行={fg_stats['raw_top_non_zero_y']}, 对齐后顶行={fg_stats['top_non_zero_y']}, 自动下压={fg_stats['aligned']}), "
         f"有效像素={fg_stats['solid_pixels']}, 浮点绿溢={fg_stats['spill_pixels']}"
     )
 
-    print("[4/6] 暖粉白蓬松软云 160px 余弦横向无缝拼接 + 去黑底反乘 (512x220)...")
-    cloud_rgb, cloud_alpha, seam_diff, cl_crop = build_warm_clouds_v4(cl_1024, cw, ch, CLOUD_W, CLOUD_H, blend_w=160)
-    cloud_be = encode_rgb565_be(cloud_rgb, CLOUD_W, CLOUD_H, dither_strength=0.70, alpha_mask=cloud_alpha)
+    print("[4/6] V3 同源实拍暖白积云 160px 余弦横向无缝拼接 + 极克制暖金微光 (512x220)...")
+    cloud_rgb, cloud_alpha, seam_diff, cl_crop = build_v3_real_clouds_v46(cl_1024, cw, ch, CLOUD_W, CLOUD_H, blend_w=160)
+    cloud_be = encode_rgb565_be(cloud_rgb, CLOUD_W, CLOUD_H, alpha_mask=cloud_alpha)
     print(
         f"      cloud={CLOUD_W}x{CLOUD_H}, crop_y={cl_crop[0]}..{cl_crop[1]}, "
         f"cloud_y_offset={CLOUD_Y_OFFSET}, 左右接缝 Alpha 平均差={seam_diff:.2f}/255"
@@ -1505,7 +1572,7 @@ def main():
         f"RGB565绿溢: peak={info['peak_spill_565']}/{info['peak_solid']}, fg={info['fg_spill_565']}/{info['fg_solid']}"
     )
 
-    print("[6/6] 基于打包后 EVST v4 数据渲染 1:1 360x360 球内微缩珠峰四宫格预览图...")
+    print("[6/6] 基于打包后 EVST v4 数据渲染 V4.6 钢琴黑球腔四宫格预览图...")
     pk_720_q = decode_rgb565_be_to_rgb(peak_be, PEAK_W, PEAK_H)
     pk_720_rgba = bytearray(PEAK_W * PEAK_H * 4)
     for i in range(PEAK_W * PEAK_H):
@@ -1530,32 +1597,32 @@ def main():
     p1 = render_v4_sphere_viewport(
         pk_480_q, pk_480_a, pk_720_q, pk_alpha, peak_x, peak_y,
         cl_q_rgb, cloud_alpha, CLOUD_Y_OFFSET, fg_q_rgb, fg_alpha, FG_Y_OFFSET,
-        roll_deg=-15.0, pitch_deg=0.0, cloud_u_px=25.0, zoom_t=0.0, show_hud=False,
+        roll_deg=-15.0, pitch_deg=0.0, cloud_u_px=40.0, zoom_t=0.0, show_hud=False,
     )
     p2 = render_v4_sphere_viewport(
         pk_480_q, pk_480_a, pk_720_q, pk_alpha, peak_x, peak_y,
         cl_q_rgb, cloud_alpha, CLOUD_Y_OFFSET, fg_q_rgb, fg_alpha, FG_Y_OFFSET,
-        roll_deg=+15.0, pitch_deg=0.0, cloud_u_px=-165.0, zoom_t=0.0, show_hud=False,
+        roll_deg=+15.0, pitch_deg=0.0, cloud_u_px=120.0, zoom_t=0.0, show_hud=False,
     )
     p3 = render_v4_sphere_viewport(
         pk_480_q, pk_480_a, pk_720_q, pk_alpha, peak_x, peak_y,
         cl_q_rgb, cloud_alpha, CLOUD_Y_OFFSET, fg_q_rgb, fg_alpha, FG_Y_OFFSET,
-        roll_deg=-12.0, pitch_deg=+12.0, cloud_u_px=-65.0, zoom_t=0.0, show_hud=False,
+        roll_deg=-12.0, pitch_deg=+12.0, cloud_u_px=75.0, zoom_t=0.0, show_hud=False,
     )
     p4 = render_v4_sphere_viewport(
         pk_480_q, pk_480_a, pk_720_q, pk_alpha, peak_x, peak_y,
         cl_q_rgb, cloud_alpha, CLOUD_Y_OFFSET, fg_q_rgb, fg_alpha, FG_Y_OFFSET,
-        roll_deg=0.0, pitch_deg=0.0, cloud_u_px=65.0, zoom_t=1.0, show_hud=True,
+        roll_deg=0.0, pitch_deg=0.0, cloud_u_px=40.0, zoom_t=1.0, show_hud=True,
     )
 
     panels = [
-        ("1. LEFT TILT (-15°) · CLOUD T=0", p1),
-        ("2. RIGHT TILT (+15°) · CLOUD T=3S", p2),
-        ("3. UP-LEFT TILT (-12°, +12°)", p3),
+        ("1. V4.6 A · LEFT (-15°) · 9PX CLOUD", p1),
+        ("2. V4.6 A · RIGHT (+15°) · CLOUD T=3S", p2),
+        ("3. V4.6 A · UP-LEFT (-12°, +12°)", p3),
         ("4. ZOOM SUMMIT · OPEN-METEO HUD", p4),
     ]
     footer = (
-        f"EVST V4 SPHERE | PEAK=({peak_x},{peak_y}) FG_Y={FG_Y_OFFSET} CL_Y={CLOUD_Y_OFFSET} "
+        f"EVST V4.6 PLAN-A | PEAK=({peak_x},{peak_y}) FG_Y={FG_Y_OFFSET} CL_Y={CLOUD_Y_OFFSET} "
         f"SKY={peak_sky_row} | CRC={info['crc32_hex']}"
     )
     render_v4_quad_preview(panels, args.out_preview, footer)
