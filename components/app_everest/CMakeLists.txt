@@ -26,3 +26,8 @@ idf_component_register(
         freertos
         log
 )
+
+if(EVEREST_EMU)
+    target_sources(${COMPONENT_LIB} PRIVATE "../../tools/esp-emulator/offload.c")
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=everest_renderer_render_frame")
+endif()

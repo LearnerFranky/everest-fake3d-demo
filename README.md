@@ -2,7 +2,7 @@
 
 基于 **ESP-VoCat (EchoEar 喵伴) V1.0**（ESP32-S3，32MB OPI Flash + 16MB Octal PSRAM）的**珠峰 2.5D 水晶球视差与实时气象演示项目**。
 
-![预览图](assets/v3_lens_diorama_preview.png)
+![预览图](assets/v4_wasm_verify_6grid.png)
 
 ## 核心特性
 
@@ -23,7 +23,8 @@
 ```text
 .
 ├── assets/                     # Nano Banana 3 生成的图片资产与打包后的 everest_assets.bin
-│   └── src_v3/                 # 原始分层图（峰顶、云层、前景山脊）
+│   ├── src_v3/                 # V3 原始分层图（峰顶、云层、前景山脊）
+│   └── src_v4/                 # V4 球内微缩珠峰分层图（孤峰、暖粉云、低矮底座）
 ├── components/
 │   ├── app_everest/            # 应用层与双核 2.5D 水晶球渲染引擎
 │   ├── bsp_vocat_v1/           # ESP-VoCat V1.0 板级支持包（ST77916 / CST816S / BMI270）
@@ -41,6 +42,29 @@
 ├── sdkconfig.defaults          # ESP32-S3 默认硬件与性能配置
 └── LICENSE                     # GNU GPL v3.0 开源协议
 ```
+
+## 浏览器预览（ESP-EMU）
+
+用已激活 ESP-IDF 的终端在项目根目录执行以下命令。模拟器使用单独的配置和输出目录。首行安装浏览器渲染器的编译工具，已安装 Zig 0.14.1 时可以跳过。
+
+```sh
+python -m pip install --target build/emu/compiler ziglang==0.14.1
+idf.py -B build/emu/idf -D EVEREST_EMU=ON -D SDKCONFIG=build/emu/sdkconfig -D SDKCONFIG_DEFAULTS=tools/esp-emulator/sdkconfig.defaults -D IDF_TARGET=esp32s3 build
+python tools/esp-emulator/package.py
+```
+
+用 Chrome 或 Edge 打开 `build/emu/Everest.html`。页面从[乐鑫官网](https://espressif.github.io/esp-emulator/)加载 ESP-EMU，固件和素材已嵌入页面，在浏览器内运行。单击圆屏切换全景和峰顶气象，按住拖动改变视角，松开恢复自动微摆。页面显示的是浏览器实际收到的帧率。
+
+页面提供两种模式，切换时会重启模拟器。
+
+- **浏览器加速（默认）** 由 ESP-EMU 运行固件。每帧从仿真芯片读出 80 字节的姿态、气象和镜头状态，交给同一份 C 渲染代码编译出的 WebAssembly 绘制。动画跟随浏览器时钟。
+- **完整仿真** 由仿真芯片双核绘制每一帧，浏览器直接读取 259,200 字节的 RGB565 像素，适合核对画面。
+
+两种模式均使用离线气象和虚拟 GPIO 输入，不能验证实物屏幕、触摸芯片、IMU 或板上帧率。页面校验官方 v1.6.0 的两个运行文件，官网升级后需核对新版 API 并更新 `tools/esp-emulator/worker.js` 中的校验值。
+
+修改渲染代码前，先将 `build/emu/render.wasm` 另存为 `build/emu/baseline.wasm`。重新打包后，在项目根目录运行 `node tools/esp-emulator/compare.mjs build/emu/baseline.wasm`，用相同输入逐帧比较两版渲染器的 900 帧 RGB565 输出。测试覆盖自动微摆、拖动、昼夜和镜头切换。
+
+`build/emu/everest-esp32s3.bin` 是模拟器专用合并镜像，包含 `0x410000` 处的珠峰素材。官方通用页面可查看串口日志，圆屏预览请使用上面的 HTML。**请勿将此镜像烧到实际开发板。**
 
 ## 构建与烧录
 

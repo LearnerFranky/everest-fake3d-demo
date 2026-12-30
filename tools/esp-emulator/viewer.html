@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>珠峰 · ESP-EMU</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#eef4fa;background:#0c131c radial-gradient(ellipse at 35% 48%,#1d3446,transparent 56%) fixed;
+ font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1010px;width:90%;margin:auto}
+header,footer,.actions,.info{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:28px 0;border-bottom:1px solid #a3cff421}
+header svg{vertical-align:middle;margin-right:12px}
+header b,small,.mono,footer{font:12px/1.6 Consolas,monospace;letter-spacing:.1em}
+header b{font-weight:bold;font-size:15px}
+#status{font-size:13px;color:#ccdae6}
+#status:before{content:"";display:inline-block;margin-right:9px;border-radius:100%;width:7px;height:7px;background:var(--led,#ffc681);box-shadow:0 0 12px var(--led,#ffc681)}
+section{display:grid;grid-template-columns:1.23fr 1fr;align-items:center;gap:7%;padding:64px 0;min-height:calc(100svh - 186px)}
+.rim{position:relative;width:min(100%,470px);aspect-ratio:1;display:grid;place-items:center;justify-self:center;border-radius:50%;
+ background:repeating-conic-gradient(#91b7d95c 0 .32deg,transparent .32deg 3deg);border:1px solid #84a8c148}
+.rim:before{content:"";position:absolute;inset:2%;border-radius:50%;background:linear-gradient(135deg,#567285,#152533 34%,#34495d 82%,#668297);box-shadow:0 22px 42px #0007}
+canvas{position:absolute;width:92%;height:92%;border-radius:50%;background:#02080f;box-shadow:0 0 0 6px #070d14,0 0 0 7px #a5c8d641;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#loader{pointer-events:none;position:absolute;font-size:14px;max-width:70%;text-align:center;color:#bcd6ea}
+small,.mono,footer{color:#97b4c8}
+small{color:#87d4cc;letter-spacing:.16em}
+h1{font-size:clamp(36px,5vw,52px);letter-spacing:.06em;line-height:1.2;margin:14px 0 12px}
+p{color:#b7c8d7;margin:22px 0;line-height:2}
+.actions{margin:28px 0 20px}
+button{padding:13px 16px;color:inherit;border-radius:10px;background:#243443;border:1px solid #ffffff20;cursor:pointer;font:inherit;white-space:nowrap}
+#zoom{flex:1;background:#a2e6d8;color:#10272d;font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+button:enabled:hover{filter:brightness(1.14)}
+.info{font-size:13px;color:#90a9bd}
+footer{padding:20px 0;border-top:1px solid #a3cff421}
+a{color:inherit;text-underline-offset:4px}
+summary{cursor:pointer;letter-spacing:0;color:#b6cbdc}
+pre{font:12px/1.6 Consolas,monospace;color:#acd1c5;background:#070e15;max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:15px}
+details{margin-bottom:30px}
+@media(max-width:760px){header{padding:16px 0}section{display:flex;flex-direction:column;padding:32px 0;gap:32px;min-height:auto}
+.rim{max-width:380px}article{width:min(100%,380px)}h1{font-size:32px;margin:8px 0}p{margin:12px 0}.actions{margin:16px 0}footer{font-size:10px}header b{font-size:12px}button{padding:10px 12px}}
+</style>
+<main>
+<header><b><svg width="38" height="25" viewBox="0 0 38 25" fill="none" stroke="#a2e6d8" stroke-width="1.7"><path d="M1 22 15 3l14 19H1Zm21-9 5-6 10 15H26M9 12l5-1 3 3 4-3"/></svg>ESP-EMU</b>
+<span id="status">加载在线模拟器</span></header>
+<section>
+<div class="rim"><canvas width="360" height="360" aria-label="珠峰圆屏，可拖动改变视角"></canvas><div id="loader">正在连接乐鑫官网…</div></div>
+<article>
+<small>MT. EVEREST &nbsp; / &nbsp; 8,848 M</small>
+<h1>珠峰水晶球</h1>
+<div class="mono">27°59′ N &nbsp; 86°55′ E</div>
+<p>拖动圆屏，观察云层与山脊的视差。<br>单击圆屏，在全景和峰顶气象之间切换。</p>
+<div class="actions"><button id="zoom" disabled>查看峰顶气象</button><button id="pause" disabled>暂停</button><button id="reset">重启</button></div>
+<div class="info"><span>气象 · 演示数据</span><span id="fps" class="mono">— FPS</span></div>
+<div class="info" style="margin-top:12px"><span id="mode"></span><a id="switch" href="#full">切换到完整仿真</a></div>
+</article>
+</section>
+<footer><span>ESP32-S3 &nbsp; / &nbsp; 360 × 360 RGB565</span><a href="https://espressif.github.io/esp-emulator/" rel="noopener" target="_blank">ESP-EMU v1.6.0 ↗</a></footer>
+<details><summary>串口日志</summary><pre></pre></details>
+</main>
+<script type="text/plain" id="worker">__WORKER__</script>
+<script>
+const $ = s => document.querySelector(s);
+const canvas = $("canvas"), context = canvas.getContext("2d");
+const image = context.createImageData(360,360);
+const pixels = new Uint32Array(image.data.buffer);
+const palette = new Uint32Array(65536);
+for (let i=0; i<65536; ++i) {
+  const c = (i>>8) | ((i&255)<<8);
+  palette[i] = 0xff000000 | Math.round((c>>11)*255/31) |
+    (Math.round(((c>>5)&63)*255/63)<<8) | (Math.round((c&31)*255/31)<<16);
+}
+const accelerator = location.hash === "#full" ? "" : "__ACCELERATOR__";
+$("#mode").textContent = accelerator ? "ESP-EMU · 浏览器加速" : "ESP-EMU · 完整仿真";
+if (!accelerator) {
+  $("#switch").href = "#fast";
+  $("#switch").textContent = "切换到浏览器加速";
+}
+window.onhashchange = () => location.reload();
+const zoom = $("#zoom"), pause = $("#pause"), statusLabel = $("#status"), loader = $("#loader");
+const workerUrl = URL.createObjectURL(new Blob([$("#worker").textContent],{type:"text/javascript"}));
+const worker = new Worker(workerUrl);
+let paused = false, ready = false, last = 0, frames = 0, drag, tick;
+function nextFrame() {
+  if (paused) return;
+  worker.postMessage({next:true});
+}
+function statusText(text, color) {
+  statusLabel.textContent = text;
+  statusLabel.style.setProperty("--led", color || "#ffc681");
+  if (!ready) loader.textContent = text;
+}
+function log(line) {
+  const pre = $("pre");
+  pre.textContent = (pre.textContent + line.replace(/\x1b\[[0-9;]*m/g,"") + "\n").slice(-16000);
+  pre.scrollTop = pre.scrollHeight;
+}
+function fail(reason) {
+  log(reason);
+  statusText("启动或运行失败", "#ff897c");
+  loader.hidden = false;
+  loader.textContent = /fetch|network/i.test(reason) ? "无法加载在线模拟器，请检查网络后重启" : "请展开串口日志查看详情";
+  pause.disabled = zoom.disabled = true;
+  $("details").open = true;
+  worker.terminate();
+}
+function draw(bytes) {
+  if (!ready) {
+    ready = true;
+    loader.hidden = true;
+    statusText("运行中", "#91f0c7");
+    pause.disabled = zoom.disabled = false;
+    last = performance.now();
+    if (document.hidden) syncPlayback();
+  }
+  const colors = new Uint16Array(bytes.buffer);
+  for (let i=0; i<colors.length; ++i) pixels[i] = palette[colors[i]];
+  context.putImageData(image,0,0);
+  worker.postMessage({recycle:bytes}, [bytes.buffer]);
+  if (accelerator && !paused && !document.hidden) {
+    cancelAnimationFrame(tick);
+    tick = requestAnimationFrame(nextFrame);
+  }
+  const now = performance.now();
+  frames++;
+  if (now-last >= 1200) {
+    $("#fps").textContent = (frames*1000/(now-last)).toFixed(1) + " FPS";
+    last = now; frames = 0;
+  }
+}
+worker.onmessage = ({data}) => {
+  if (data.error) fail(data.error);
+  if (data.status) statusText(data.status);
+  if (data.bytes) draw(data.bytes);
+  if (data.log) {
+    log(data.log);
+    if (data.log.includes("SUMMIT_WEATHER_ZOOM")) zoom.textContent = "返回全景";
+    if (data.log.includes("PANORAMA_CRYSTAL_GLOBE")) zoom.textContent = "查看峰顶气象";
+  }
+};
+worker.onerror = event => fail(event.message || "模拟器线程加载失败");
+worker.postMessage({payload:"__FIRMWARE__", accelerator});
+$("#reset").onclick = () => location.reload();
+function syncPlayback() {
+  if (!ready) return;
+  cancelAnimationFrame(tick);
+  pause.textContent = paused ? "继续" : "暂停";
+  zoom.disabled = paused;
+  worker.postMessage({paused:paused || document.hidden});
+  frames=0; last=performance.now();
+  statusText(paused ? "已暂停" : "运行中", paused ? null : "#91f0c7");
+}
+pause.onclick = () => { paused = !paused; syncPlayback(); };
+document.addEventListener("visibilitychange", syncPlayback);
+zoom.onclick = () => worker.postMessage({tap:true});
+canvas.onpointerdown = e => {
+  if (!ready || paused || !e.isPrimary || e.button !== 0) return;
+  canvas.setPointerCapture(e.pointerId);
+  drag = {x:e.clientX, y:e.clientY, moved:false};
+};
+canvas.onpointermove = e => {
+  if (!drag || !e.isPrimary) return;
+  const x = e.clientX-drag.x, y = e.clientY-drag.y;
+  if (!drag.moved && Math.hypot(x,y)<5) return;
+  drag.moved = true;
+  const axis = d => 16 + Math.round(Math.min(15,Math.max(-15,d*50/canvas.clientWidth)));
+  worker.postMessage({pose:axis(x) | (axis(y)<<5)});
+};
+canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = e => {
+  if (!drag || !e.isPrimary) return;
+  if (drag.moved) worker.postMessage({pose:0});
+  else if (e.type === "pointerup") zoom.click();
+  drag = null;
+};
+</script>
+</html>

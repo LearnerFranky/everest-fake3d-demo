@@ -4,9 +4,14 @@
 # 依赖：单向依赖 everest_common（数据结构）与 bsp_vocat_v1（原始 IMU 读取），零上层依赖。
 # ==============================================================================
 
+if(EVEREST_EMU)
+    set(pose_source "../../tools/esp-emulator/pose.c")
+else()
+    set(pose_source "src/svc_pose.c")
+endif()
+
 idf_component_register(
-    SRCS
-        "src/svc_pose.c"
+    SRCS ${pose_source}
     INCLUDE_DIRS
         "include"
     REQUIRES

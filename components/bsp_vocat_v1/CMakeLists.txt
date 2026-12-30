@@ -4,10 +4,14 @@
 # 依赖：仅向下依赖 ESP-IDF 原生外设驱动及托管硬件驱动组件（idf_component.yml），零业务依赖。
 # ==============================================================================
 
+if(EVEREST_EMU)
+    set(board_sources "../../tools/esp-emulator/display.c")
+else()
+    set(board_sources "src/bsp_display_touch.c" "src/bsp_imu.c")
+endif()
+
 idf_component_register(
-    SRCS
-        "src/bsp_display_touch.c"
-        "src/bsp_imu.c"
+    SRCS ${board_sources}
     INCLUDE_DIRS
         "include"
     REQUIRES
