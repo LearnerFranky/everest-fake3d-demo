@@ -83,6 +83,14 @@ static void test_evst_header_abi_and_offsets(void)
 
     TEST_ASSERT_EQUAL_HEX32(0x54535645UL, EVST_ASSET_MAGIC);
     TEST_ASSERT_EQUAL_UINT(3U, EVST_ASSET_VERSION_V3);
+
+    TEST_ASSERT_EQUAL_UINT(64U, sizeof(evst_asset_v4_header_t));
+    TEST_ASSERT_EQUAL_UINT(24U, offsetof(evst_asset_v4_header_t, fg_y_offset));
+    TEST_ASSERT_EQUAL_UINT(26U, offsetof(evst_asset_v4_header_t, cloud_y_offset));
+    TEST_ASSERT_EQUAL_UINT(28U, offsetof(evst_asset_v4_header_t, peak_sky_row));
+    TEST_ASSERT_EQUAL_UINT(30U, offsetof(evst_asset_v4_header_t, flags));
+    TEST_ASSERT_EQUAL_UINT(4U, EVST_ASSET_VERSION_V4);
+    TEST_ASSERT_EQUAL_UINT(EVST_ASSET_VERSION_V4, EVST_ASSET_VERSION);
 }
 
 static void test_common_data_contracts(void)
@@ -111,11 +119,11 @@ static void test_real_assets_bin_header_and_crc32(void)
     uint8_t raw_hdr[64];
     TEST_ASSERT_EQUAL_UINT(64U, fread(raw_hdr, 1, sizeof(raw_hdr), fp));
 
-    evst_asset_v3_header_t hdr;
+    evst_asset_v4_header_t hdr;
     memcpy(&hdr, raw_hdr, sizeof(hdr));
 
     TEST_ASSERT_EQUAL_HEX32(EVST_ASSET_MAGIC, hdr.magic);
-    TEST_ASSERT_EQUAL_UINT32(EVST_ASSET_VERSION_V3, hdr.version);
+    TEST_ASSERT_EQUAL_UINT32(EVST_ASSET_VERSION, hdr.version);
 
     TEST_ASSERT_TRUE(hdr.peak_w > 0 && hdr.peak_w <= 1024);
     TEST_ASSERT_TRUE(hdr.peak_h > 0 && hdr.peak_h <= 1024);
@@ -127,7 +135,8 @@ static void test_real_assets_bin_header_and_crc32(void)
     TEST_ASSERT_TRUE(hdr.peak_y < hdr.peak_h);
     TEST_ASSERT_TRUE(hdr.peak_sky_row <= hdr.peak_h);
 
-    const uint32_t expected_data_size = (uint32_t)hdr.peak_w * (uint32_t)hdr.peak_h * 2U +
+    const uint32_t peak_bpp           = (hdr.version == EVST_ASSET_VERSION_V4) ? 3U : 2U;
+    const uint32_t expected_data_size = (uint32_t)hdr.peak_w * (uint32_t)hdr.peak_h * peak_bpp +
                                         (uint32_t)hdr.fg_w * (uint32_t)hdr.fg_h * 3U +
                                         (uint32_t)hdr.cloud_w * (uint32_t)hdr.cloud_h * 3U;
     TEST_ASSERT_EQUAL_UINT32(expected_data_size, hdr.data_size);

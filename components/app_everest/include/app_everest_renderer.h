@@ -42,8 +42,8 @@ extern "C" {
 #endif
 
 /** 圆形屏幕渲染帧缓冲分辨率（像素，与 ST77916 1.85" 圆屏一一对应） */
-#define EVEREST_RENDER_WIDTH   360
-#define EVEREST_RENDER_HEIGHT  360
+#define EVEREST_RENDER_WIDTH  360
+#define EVEREST_RENDER_HEIGHT 360
 
 /**
  * @brief 初始化珠峰 V4「球内微缩珠峰」渲染引擎并启动双核辅助渲染任务
@@ -103,11 +103,8 @@ bool everest_renderer_is_zoomed(void);
  * @param[in]  dt_sec       距上一帧的时间间隔（秒），内部自动限幅至 [0.001, 0.100]
  * @param[in]  fps          当前实测帧率（Hz），用于左下圆弧微弱 FPS 指示
  */
-void everest_renderer_render_frame(uint16_t *fb_rgb565_be,
-                                   const imu_pose_t *pose,
-                                   const everest_weather_t *weather,
-                                   float dt_sec,
-                                   float fps);
+void everest_renderer_render_frame(uint16_t *fb_rgb565_be, const imu_pose_t *pose, const everest_weather_t *weather,
+                                   float dt_sec, float fps);
 
 #ifdef __cplusplus
 }
