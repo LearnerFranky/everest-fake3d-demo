@@ -72,43 +72,56 @@ static const esp_partition_t *check_assets_partition(void)
     return part;
 }
 
-static void check_assets_evst_v3_crc32(const esp_partition_t *part)
+static void check_assets_evst_crc32(const esp_partition_t *part)
 {
     uint8_t   raw_hdr[64];
     esp_err_t err = esp_partition_read(part, 0, raw_hdr, sizeof(raw_hdr));
     if (err != ESP_OK) {
-        fail_and_halt("assets_evst_v3_crc32", esp_err_to_name(err));
+        fail_and_halt("assets_evst_crc32", esp_err_to_name(err));
     }
 
-    evst_asset_v3_header_t hdr;
+    evst_asset_v4_header_t hdr;
     memcpy(&hdr, raw_hdr, sizeof(hdr));
 
-    if (hdr.magic != EVST_ASSET_MAGIC || hdr.version != EVST_ASSET_VERSION_V3) {
-        fail_and_halt("assets_evst_v3_crc32", "bad magic or version");
+    if (hdr.magic != EVST_ASSET_MAGIC || hdr.version != EVST_ASSET_VERSION) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "bad magic=0x%08lx or version=%lu (expected %lu)", (unsigned long)hdr.magic,
+                 (unsigned long)hdr.version, (unsigned long)EVST_ASSET_VERSION);
+        fail_and_halt("assets_evst_crc32", msg);
     }
-    if (hdr.peak_w == 0 || hdr.peak_h == 0 || hdr.fg_w == 0 || hdr.fg_h == 0 || hdr.cloud_w == 0 || hdr.cloud_h == 0) {
-        fail_and_halt("assets_evst_v3_crc32", "zero image dimension");
+    if (hdr.peak_w == 0 || hdr.peak_w > 1024 || hdr.peak_h == 0 || hdr.peak_h > 1024) {
+        fail_and_halt("assets_evst_crc32", "invalid peak image dimension");
+    }
+    if (hdr.fg_w == 0 || hdr.fg_w > 720 || hdr.fg_h == 0 || hdr.fg_h > 720) {
+        fail_and_halt("assets_evst_crc32", "invalid fg image dimension");
+    }
+    if (hdr.cloud_w == 0 || hdr.cloud_w > 1024 || hdr.cloud_h == 0 || hdr.cloud_h > 512) {
+        fail_and_halt("assets_evst_crc32", "invalid cloud image dimension");
+    }
+    if (hdr.peak_x >= hdr.peak_w || hdr.peak_y >= hdr.peak_h || hdr.peak_sky_row > hdr.peak_h) {
+        fail_and_halt("assets_evst_crc32", "peak anchor out of bounds");
     }
 
-    const uint32_t expected_size = (uint32_t)hdr.peak_w * (uint32_t)hdr.peak_h * 2U +
+    const uint32_t peak_bpp      = (hdr.version == EVST_ASSET_VERSION_V4) ? 3U : 2U;
+    const uint32_t expected_size = (uint32_t)hdr.peak_w * (uint32_t)hdr.peak_h * peak_bpp +
                                    (uint32_t)hdr.fg_w * (uint32_t)hdr.fg_h * 3U +
                                    (uint32_t)hdr.cloud_w * (uint32_t)hdr.cloud_h * 3U;
     if (hdr.data_size != expected_size) {
-        fail_and_halt("assets_evst_v3_crc32", "data_size mismatch");
+        fail_and_halt("assets_evst_crc32", "data_size mismatch");
     }
-    if (hdr.data_size > part->size - sizeof(evst_asset_v3_header_t)) {
-        fail_and_halt("assets_evst_v3_crc32", "payload exceeds partition size");
+    if (hdr.data_size > part->size - sizeof(evst_asset_v4_header_t)) {
+        fail_and_halt("assets_evst_crc32", "payload exceeds partition size");
     }
 
     uint32_t crc       = 0;
-    uint32_t off       = (uint32_t)sizeof(evst_asset_v3_header_t);
+    uint32_t off       = (uint32_t)sizeof(evst_asset_v4_header_t);
     uint32_t remaining = hdr.data_size;
 
     while (remaining > 0) {
         uint32_t chunk = (remaining > CRC_CHUNK_BYTES) ? CRC_CHUNK_BYTES : remaining;
         err            = esp_partition_read(part, off, s_crc_buf, chunk);
         if (err != ESP_OK) {
-            fail_and_halt("assets_evst_v3_crc32", esp_err_to_name(err));
+            fail_and_halt("assets_evst_crc32", esp_err_to_name(err));
         }
         crc = esp_rom_crc32_le(crc, s_crc_buf, chunk);
         off += chunk;
@@ -118,11 +131,11 @@ static void check_assets_evst_v3_crc32(const esp_partition_t *part)
     if (hdr.crc32 == 0 || crc != hdr.crc32) {
         char msg[96];
         snprintf(msg, sizeof(msg), "hdr=0x%08lx calc=0x%08lx", (unsigned long)hdr.crc32, (unsigned long)crc);
-        fail_and_halt("assets_evst_v3_crc32", msg);
+        fail_and_halt("assets_evst_crc32", msg);
     }
 
-    printf("[QEMU_SMOKE] PASS: assets_evst_v3_crc32 (size=%luB, crc32=0x%08lx)\n", (unsigned long)hdr.data_size,
-           (unsigned long)crc);
+    printf("[QEMU_SMOKE] PASS: assets_evst_v%lu_crc32 (size=%luB, crc32=0x%08lx)\n", (unsigned long)hdr.version,
+           (unsigned long)hdr.data_size, (unsigned long)crc);
     fflush(stdout);
 }
 
@@ -159,7 +172,7 @@ void app_main(void)
 
     check_nvs();
     const esp_partition_t *assets_part = check_assets_partition();
-    check_assets_evst_v3_crc32(assets_part);
+    check_assets_evst_crc32(assets_part);
     check_weather_offline_demo();
 
     printf("[QEMU_SMOKE] ALL_TESTS_PASSED\n");

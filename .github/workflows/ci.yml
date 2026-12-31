@@ -12,7 +12,7 @@ concurrency:
 jobs:
   lint:
     name: Format Check (clang-format)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,7 +27,13 @@ jobs:
           if [[ "${{ github.event.before }}" != "" && "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]]; then
             ./scripts/ci/format_check.sh --diff "${{ github.event.before }}"
           else
-            ./scripts/ci/format_check.sh
+            BASE_REF="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+            HEAD_REF="$(git rev-parse HEAD)"
+            if [[ -n "$BASE_REF" && "$BASE_REF" != "$HEAD_REF" ]]; then
+              ./scripts/ci/format_check.sh --diff "$BASE_REF"
+            else
+              ./scripts/ci/format_check.sh
+            fi
           fi
 
   test-host:
